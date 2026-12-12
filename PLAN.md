@@ -765,11 +765,13 @@ each enqueue, and on each pin re-point; `Warn` on invalid config
 (last-valid-wins), on mismatch, and on each failed stale-ConfigMap
 delete attempt.
 `Info` once per (node, latest, reason) when a newer release is deferred
-(`update: newest release deferred`, field `reason` = `pinned` |
-`reboot in flight` | `resting state`) and on every goal supersede
-(`update: pending goal superseded`, fields `from`, `to`); `Debug`
-afterwards. (Before decision 35 the deferral was Debug-only, invisible
-in the field.)
+(`update: newest release deferred`, field `reason` ∈ `pinned` |
+`unknown marker` | `reboot in flight` | `resting state` |
+`corrupt reboot state` | `no verified artifact for flavor`) and on every
+goal supersede (`update: pending goal superseded`, fields `from`,
+`to`); `Debug` afterwards. A repository that is not newer than the goal
+logs `Debug` only (a lagging channel is normal). (Before decision 35 the
+deferral was Debug-only, invisible in the field.)
 The `NoWindowsConfigured` rejection is returned in the API response and
 logged at `Info` (an expected operator-visible condition).
 

@@ -81,6 +81,9 @@ type Feature struct {
 	notified   map[string]bool // rate-limited event flags
 	availSeen  map[string]bool // versions for which UpdateAvailable fired
 	skipLogged bool            // master-switch skip already logged at Info (edge-triggered rate limit)
+	// deferLogged rate-limits the "newest release deferred" Info log
+	// once per (latest, goal, reason) (PLAN.md §3.8, decision 35).
+	deferLogged map[string]bool
 	// lastGoal/goalKnown is the last next-kernel value the bootloader
 	// was reconciled to (§3.7 change detection, in-memory).
 	lastGoal  string
@@ -134,6 +137,7 @@ func New(e *engine.Engine, cfg Config) *Feature {
 		notified:     map[string]bool{},
 		availSeen:    map[string]bool{},
 		nonQuiescent: map[string]string{},
+		deferLogged:  map[string]bool{},
 	}
 	e.Register(f)               // leader-only: per-node verification
 	e.RegisterLocal(f.RunLocal) // every pod: check + stage + enqueue
@@ -383,29 +387,15 @@ func (f *Feature) maybeStage(ctx context.Context, node *kube.Node, fc config.Con
 	if res.Available && res.Latest != "" && res.Latest != running &&
 		ui.NextKernel != res.Latest {
 		if heldGoal(ui, running) {
-			// A held goal (operator pin or staged-but-unrebooted
-			// version) owns the bootloader: staging the newest
-			// would re-point DEFAULT away from it while the
-			// anchor below refuses for the same reason
-			// (PrecondQuiescent) — leaving DEFAULT naming a
-			// version the annotation does not. The newest
-			// waits for the occurrence after the reboot; when
-			// a newer file is already local (the aftermath of
-			// that re-point), converge DEFAULT back to the
-			// goal — the annotation is the source of truth.
-			if ui.NextKernelParseErr == "" && localSet[ui.NextKernel] &&
-				newerLocal(localSet, ui.NextKernel) {
-				if repointed, err := f.cfg.Store.EnsureBootGoal(ctx, ui.NextKernel, arch); err != nil {
-					if !errors.Is(err, updatecore.ErrGoalAbsent) {
-						f.log.Warn("update: bootloader reconverge failed; retrying next cycle", "version", ui.NextKernel, "err", err)
-					}
-				} else if repointed {
-					f.log.Info("update: bootloader default reconverged to held goal", "version", ui.NextKernel)
-					dirty = f.rearmIfCompleted(ctx, node.Metadata.Name)
-				}
-			} else {
-				f.log.Debug("update: newest release deferred by held goal", "latest", res.Latest, "goal", ui.NextKernel)
-			}
+			return f.stageHeldGoal(ctx, node, fc, res, ui, arch, localSet)
+		}
+		if nodestate.GoalIsPinned(ui) {
+			// A pinned goal freezes automatic staging, the quiescent
+			// anchor included (PLAN.md §3.4, decision 35): no
+			// download, no re-point, no annotation write. The operator
+			// releases it by deleting next-kernel or setting it equal
+			// to the marker.
+			f.logDeferred(res.Latest, ui.NextKernel, "pinned")
 			return dirty
 		}
 		if !localSet[res.Latest] && f.stageOne(ctx, node, fc, res, res.Latest) {
@@ -424,12 +414,126 @@ func (f *Feature) maybeStage(ctx context.Context, node *kube.Node, fc config.Con
 	return dirty
 }
 
+// stageHeldGoal handles a node whose goal is not the running version
+// (PLAN.md §3.4, decision 35): a managed goal is superseded by the
+// newest verified release (the goal moves only after DEFAULT does, so
+// the pair never disagrees); a pinned or unknown-marker goal, or one
+// whose reboot is in flight/resting, keeps ownership and is logged
+// rate-limited. When a newer file is already local (the aftermath of a
+// staging past the goal), DEFAULT is converged back to it (§3.7).
+func (f *Feature) stageHeldGoal(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, arch string, localSet map[string]bool) bool {
+	if f.supersede(ctx, node, fc, res, ui, arch, localSet) {
+		return true
+	}
+	if updatecore.NewerTS(res.Latest, ui.NextKernel) {
+		f.logDeferred(res.Latest, ui.NextKernel, supersedeBlocked(node, res, ui, arch))
+	}
+	if ui.NextKernelParseErr != "" || !localSet[ui.NextKernel] ||
+		!newerLocal(localSet, ui.NextKernel) {
+		return false
+	}
+	repointed, err := f.cfg.Store.EnsureBootGoal(ctx, ui.NextKernel, arch)
+	if err != nil {
+		if !errors.Is(err, updatecore.ErrGoalAbsent) {
+			f.log.Warn("update: bootloader reconverge failed; retrying next cycle", "version", ui.NextKernel, "err", err)
+		}
+		return false
+	}
+	if !repointed {
+		return false
+	}
+	f.log.Info("update: bootloader default reconverged to held goal", "version", ui.NextKernel)
+	return f.rearmIfCompleted(ctx, node.Metadata.Name)
+}
+
 // heldGoal reports whether the node carries a goal staging must not
 // move: any present next-kernel that is not the running version
 // (operator pin, staged-but-unrebooted anchor) or a malformed value
 // (owned by the §3.10 correction path, never by staging).
 func heldGoal(ui *nodestate.UpdateInfo, running string) bool {
 	return ui.NextKernelPresent && (ui.NextKernelParseErr != "" || ui.NextKernel != running)
+}
+
+// supersede moves a managed goal to the newest verified release
+// (PLAN.md §3.4, decision 35). Order is the ordering invariant: stage
+// (writes DEFAULT), EnsureBootGoal (idempotent; the "already staged"
+// short circuit precedes the re-point), and only then one conditional
+// RMW on both keys. It reports whether the goal moved; a declined
+// supersede is logged rate-limited (logDeferred) with the reason.
+func (f *Feature) supersede(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, arch string, localSet map[string]bool) bool {
+	goal := ui.NextKernel
+	if !updatecore.NewerTS(res.Latest, goal) {
+		// A lagging repository (e.g. updates.url switched to stable)
+		// never rolls a goal back.
+		f.log.Debug("update: newest release not newer than the held goal",
+			"latest", res.Latest, "goal", goal)
+		return false
+	}
+	if reason := supersedeBlocked(node, res, ui, arch); reason != "" {
+		f.logDeferred(res.Latest, goal, reason)
+		return false
+	}
+	if !localSet[res.Latest] && !f.stageOne(ctx, node, fc, res, res.Latest, goal) {
+		// stageOne already logged and evented the failure.
+		return false
+	}
+	// DEFAULT must name V before the goal moves; the idempotent
+	// "already staged" path above skips the re-point, so do it here.
+	if _, err := f.cfg.Store.EnsureBootGoal(ctx, res.Latest, arch); err != nil {
+		f.log.Warn("update: supersede bootloader re-point failed; goal not moved",
+			"version", res.Latest, "err", err)
+		return false
+	}
+	err := nodestate.PatchTransition(ctx, f.kube, node.Metadata.Name, 3,
+		nodestate.SupersedeGoalBuild(goal, res.Latest))
+	if err != nil {
+		if err != nodestate.ErrAbort {
+			f.log.Warn("update: supersede goal write failed",
+				"from", goal, "to", res.Latest, "err", err)
+		}
+		return false
+	}
+	f.log.Info("update: pending goal superseded", "from", goal, "to", res.Latest)
+	return true
+}
+
+// supersedeBlocked returns why the held goal must not be moved to
+// res.Latest ("" when it may), on the fresh node object: the goal must
+// be managed (not pinned, not an unknown marker), the verified index
+// must carry the artifact for this flavor, and the M1 state must let the
+// goal move.
+func supersedeBlocked(node *kube.Node, res CheckResult, ui *nodestate.UpdateInfo, arch string) string {
+	switch {
+	case ui.NextKernelParseErr != "":
+		return "malformed goal"
+	case nodestate.GoalIsPinned(ui):
+		return "pinned"
+	case !nodestate.GoalIsManaged(ui):
+		// Marker absent or malformed: unknown, not a pin. It becomes
+		// managed on the next controller write (quiescent anchor).
+		return "unknown marker"
+	case !indexHas(res, res.Latest, arch):
+		return "no verified artifact for flavor"
+	}
+	return nodestate.GoalMoveBlockedBy(node.Metadata.Annotations)
+}
+
+// logDeferred logs a deferred newest release at Info once per
+// (latest, goal, reason) and at Debug afterwards: the deferral used to
+// be Debug-only, which made it invisible in the field (PLAN.md §3.8).
+func (f *Feature) logDeferred(latest, goal, reason string) {
+	key := latest + "|" + goal + "|" + reason
+	f.mu.Lock()
+	seen := f.deferLogged[key]
+	if !seen {
+		f.deferLogged[key] = true
+	}
+	f.mu.Unlock()
+	if seen {
+		f.log.Debug("update: newest release deferred", "latest", latest, "goal", goal, "reason", reason)
+		return
+	}
+	f.log.Info("update: newest release deferred", "latest", latest, "goal", goal, "reason", reason)
 }
 
 // newerLocal reports whether set holds a version newer than goal
@@ -458,7 +562,9 @@ func indexHas(res CheckResult, ts, arch string) bool {
 // stageOne stages one release ts onto the local boot partition. It
 // returns true on success; a failure fires a rate-limited
 // UpdateStagingSkipped (no annotation change, no cluster impact).
-func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, v string) bool {
+// protect names extra versions the purge must keep (the goal a supersede
+// is replacing, PLAN.md §3.4 decision 35).
+func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, v string, protect ...string) bool {
 	artifact := updatecore.ArtifactFileName(v, res.Arch)
 	checksum, ok := res.Sums[artifact]
 	if !ok {
@@ -475,6 +581,7 @@ func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Confi
 		Preserve:        fc.UpdatePreserve,
 		MaxPercentUsage: fc.UpdateMaxPercentUsage,
 		Running:         updatecore.RunningVersion(node.Status.NodeInfo.KernelVersion),
+		Protect:         protect,
 	}
 	if err := f.cfg.Store.Stage(ctx, req); err != nil {
 		f.log.Warn("update: staging skipped", "version", v, "err", err)
@@ -494,7 +601,7 @@ func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Confi
 // decision 12): the anchor carries no trigger — pod-side enqueue
 // replaces it. It reports whether the patch landed.
 func (f *Feature) anchor(ctx context.Context, node *kube.Node, version, running string) bool {
-	build := nodestate.NextKernelBuild(version, nodestate.PrecondQuiescent(running))
+	build := nodestate.NextKernelBuild(version, nodestate.PrecondAnchor(running))
 	if err := nodestate.PatchTransition(ctx, f.kube, node.Metadata.Name, 3, build); err != nil {
 		if err != nodestate.ErrAbort {
 			f.log.Warn("update: anchor failed", "version", version, "err", err)

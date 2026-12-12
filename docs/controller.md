@@ -229,12 +229,14 @@ for the automatic reboots):
   downloads or staging. A per-node `next-kernel` already set is still
   honored at boot, and the bootloader reconciliation still re-points
   it.
-- **Held goal**: while `next-kernel` names a version other than the
-  running one (operator pin or staged-but-unrebooted version), the
-  updater never stages a newer release past it — the bootloader
-  `DEFAULT` (GRUB `set default` on new images, syslinux `DEFAULT` on
-  legacy ones) always tracks the annotation. The newest release waits
-  for the check after the reboot.
+- **Pending goal (staged, not rebooted)**: the updater keeps the
+  bootloader `DEFAULT` (GRUB `set default` on new images, syslinux
+  `DEFAULT` on legacy ones) tracking `next-kernel`; when a newer release
+  is published, the goal it installed itself is **superseded** at the
+  next window (stage → re-point → move both keys), so a node reboots
+  into the newest release instead of one release behind. See *Pinning*.
+- **Pinned goal**: an operator edit of `next-kernel` freezes the node —
+  no staging, no anchor, no re-point — until it is released.
 
 Windows are cron-style schedule lists (Vixie syntax, see PLAN.md §3.3)
 plus a grace period, evaluated against the UTC clock; only the *start*
@@ -252,17 +254,46 @@ The global repo is `updates.url` (root of `SHA256SUMS` +
 against the signed index (sha256) before it is staged — an untrusted repo
 can never write to the boot partition.
 
-### The two operator annotations
+### The update annotations
 
 | Annotation | Meaning |
 | --- | --- |
-| `simplek8s.org/next-kernel` | Per-node **boot intent**: the release version the node should boot. Always a version present in the boot partition's `simplek8s/` dir. Written by the updater (staging, safe-state correction) and the operator (pin/rollback). Deleted only when no local kernel remains (safe-state case). |
+| `simplek8s.org/next-kernel` | Per-node **boot intent**: the release version the node should boot. Written by the updater (staging, supersede, safe-state correction) and by the operator (pin/rollback — see *Pinning*). Deleted only when no local kernel remains (safe-state case). |
+| `simplek8s.org/controller-next-kernel` | **Computed by the controller, never edit it.** The value the controller itself last installed as `next-kernel`. Equal → the goal is managed (movable by staging); different → the goal is an operator pin. A pod that predates the annotation leaves it absent, which reads as *unknown* (not a pin) and is stamped by the next controller write. |
 | `simplek8s.org/update-url` | Per-node release repo override (takes precedence over `updates.url`). |
 | `simplek8s.org/update-last-check` | Newest checked window occurrence (RFC3339 UTC), written by the local pod before each check — at most one check per occurrence, crash-safe. Read-only for operators. |
 
 (The M2 `simplek8s.org/reboot-eligible` marker is abolished: eligibility
 is derived, and any leftover is deleted by the pod at startup. Do not
-set either annotation but `next-kernel`/`update-url` by hand.)
+set any of these by hand but `next-kernel`/`update-url`.)
+
+### Pinning: holding a node on a version
+
+Any hand edit of `next-kernel` makes it a **pin**: because
+`controller-next-kernel` still names the goal the controller installed,
+the two differ and the updater stops touching the node — no staging, no
+`DEFAULT` re-point, and the quiescent anchor frozen as well. The
+deferral is visible once per (release, goal, reason) as
+
+```
+INFO update: newest release deferred latest=<V> goal=<pinned> reason=pinned
+```
+
+Pins are how you hold a node on an older or custom kernel, and they
+survive reboots (a reboot into the pinned version keeps the pin). To
+**release** a pin, either:
+
+```sh
+# let the controller re-anchor the goal from scratch:
+kubectl annotate node <node> simplek8s.org/next-kernel-
+# …or restore the controller's value (both keys agree → managed again):
+kubectl annotate node <node> --overwrite simplek8s.org/next-kernel=<controller-next-kernel value>
+```
+
+The next open `updates.windows` then stages the newest release and the
+node follows the normal reboot flow. Deleting `controller-next-kernel`
+is *not* a release path: an absent marker reads as unknown (not a pin)
+and is re-stamped by the next controller write.
 
 ### Deferring and abandoning auto-reboots
 
@@ -270,10 +301,11 @@ set either annotation but `next-kernel`/`update-url` by hand.)
 but does not suppress the automatic intent while the node stays eligible
 (non-quiescent with staging done): the node is re-enqueued at the next open
 `reboots.windows` (defer, not abandon). To abandon the intent, make the
-node quiescent — reboot it into the pinned version manually, or re-pin
-`next-kernel` to `running`. A `failed` node is an operator alarm and is
-never auto-enqueued; a `completed` node whose kernel did not take is
-never auto-retried (`UpdateMismatch` tells you).
+node quiescent — reboot it into the staged version manually, or re-pin
+`next-kernel` to `running` (that is a pin too: the node then stays
+frozen until you release it, see *Pinning*). A `failed` node is an
+operator alarm and is never auto-enqueued; a `completed` node whose
+kernel did not take is never auto-retried (`UpdateMismatch` tells you).
 
 ### Rollback
 
@@ -283,6 +315,12 @@ old kernel is always kept (the purge never deletes the running version):
 ```sh
 kubectl annotate node <node> --overwrite simplek8s.org/next-kernel=<running-V>
 ```
+
+That edit is a **pin** (see *Pinning*): the node stays on that version
+— across reboots — until you release it by deleting `next-kernel` or
+setting it equal to `controller-next-kernel`. That is usually what you
+want from a rollback; release it when you are ready to follow the
+newest release again.
 
 ### Unbootable kernel recovery
 
