@@ -19,6 +19,17 @@ numbers — grep for those. Era tags: **M1** = reboots, **M2** = updates,
 into `PLAN.md` and removed from the working tree; their full text is in
 git history (`git show <commit>:PLAN-M2.md`).
 
+## Never write environment data into the repo
+
+The repo (and `PLAN.md`, and commit messages) is **public**. Never record
+environment-specific facts there: real hostnames, node inventories,
+cluster sizes, IPs/MACs, secrets or tokens, private URLs, or the release
+timestamps of a particular deployment.
+
+Campaign records use the generic test-cluster names (`cp1`, `wk1`,
+`wk2`, …) or abstract placeholders (`A`, `B`, `N` for release `ts`;
+`node`/`worker`), as the existing §7 tables do.
+
 ## SimpleK8s VM operations
 
 - **CRITICAL — reach the VMs by IP, NEVER by hostname.** Always target the
