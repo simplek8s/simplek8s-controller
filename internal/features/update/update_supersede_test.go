@@ -133,6 +133,35 @@ func TestPinnedQuiescentAnchorFrozen(t *testing.T) {
 	}
 }
 
+// TestPinnedQuiescentAdoptFrozenLogs: a pinned quiescent node whose
+// newest release is *already staged* used to return from the adoption
+// path without any log — the freeze was silent. It must be logged, and
+// nothing may be adopted.
+func TestPinnedQuiescentAdoptFrozenLogs(t *testing.T) {
+	h := newUpdateHarness(t, "6.18.48-simplek8s-"+tsGoal+" (amd64)",
+		map[string]string{
+			nodestate.AnnNextKernel: tsGoal,
+			nodestate.AnnGoalMarker: tsOld,
+		},
+		[]string{tsGoal, tsNewest})
+	h.store.defGoal = tsGoal
+	h.repo.set(t, threeReleaseIndex())
+	h.tick()
+
+	if got := h.nextKernel(); got != tsGoal {
+		t.Fatalf("next-kernel = %q, want the pin (no adoption)", got)
+	}
+	if h.store.defGoal != tsGoal {
+		t.Fatalf("DEFAULT = %q, want the pinned goal (no re-point)", h.store.defGoal)
+	}
+	if len(h.store.stagedVersions()) != 0 {
+		t.Fatalf("staged = %v, want none", h.store.stagedVersions())
+	}
+	if !h.logHas("reason=pinned") {
+		t.Fatalf("a frozen pin must be logged (adoption path):\n%s", h.logs())
+	}
+}
+
 // TestUnknownMarkerIsNotAPin: a quiescent node whose marker is absent
 // (pods that predate the annotation, operator-deleted goal) is *not*
 // pinned — the anchor proceeds and stamps the marker.

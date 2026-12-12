@@ -380,8 +380,13 @@ func (f *Feature) maybeStage(ctx context.Context, node *kube.Node, fc config.Con
 				f.log.Warn("update: bootloader re-point after adopt failed; retrying next cycle", "version", res.Latest, "err", err)
 			}
 			f.rearmIfCompleted(ctx, node.Metadata.Name)
+			return dirty
 		}
-		return dirty
+		if !nodestate.GoalIsPinned(ui) {
+			return dirty
+		}
+		// Pinned (the anchor refused): fall through so the freeze is
+		// logged at (2) instead of staying silent.
 	}
 	// (2) newest available release.
 	if res.Available && res.Latest != "" && res.Latest != running &&
