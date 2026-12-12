@@ -42,6 +42,12 @@ type StageRequest struct {
 	// DryRun prints the plan (download to scratch for exact sizing)
 	// and touches nothing on the partition.
 	DryRun bool
+	// Protect lists release ts that must survive every purge of this
+	// session (capacity pre-check and retention), on top of the
+	// running version, the staged version and the bootloader default.
+	// The supersede path protects the goal it is replacing so a failed
+	// goal RMW always has a re-point target (PLAN.md §3.4, decision 35).
+	Protect []string
 }
 
 // storedKernelRe matches a decompressed kernel name on the partition:
@@ -105,8 +111,9 @@ func listPartitionVersions(partRoot, dir string) ([]string, error) {
 }
 
 // protectedSet is the set of ts that must never be purged: the running
-// version, the version being staged (it becomes the new default), and the
-// current bootloader default.
+// version, the version being staged (it becomes the new default), the
+// current bootloader default, and every version the request explicitly
+// protects (the goal a supersede is replacing, PLAN.md §3.4 decision 35).
 func protectedSet(req StageRequest, partRoot string) map[string]bool {
 	s := make(map[string]bool)
 	if req.Running != "" {
@@ -114,6 +121,11 @@ func protectedSet(req StageRequest, partRoot string) map[string]bool {
 	}
 	if req.Version != "" {
 		s[req.Version] = true
+	}
+	for _, v := range req.Protect {
+		if v != "" {
+			s[v] = true
+		}
 	}
 	if def := GetBootloaderDefault(req.Bootloader, partRoot); def != "" {
 		if ts, ok := versionFromStoredKernel(filepath.Base(def)); ok {

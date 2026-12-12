@@ -65,6 +65,29 @@ func TestProtectedSetIncludesRunningVersionAndDefault(t *testing.T) {
 	}
 }
 
+// TestProtectedSetIncludesProtect: the supersede path names the goal it
+// is replacing, so the retention/capacity purges can never delete the
+// re-point target (PLAN.md §3.4, decision 35).
+func TestProtectedSetIncludesProtect(t *testing.T) {
+	root := t.TempDir()
+	writeRel(t, root, syslinuxConfigRel, "DEFAULT simplek8s.202602010000.x86-64\n\nLABEL simplek8s.202602010000.x86-64\n KERNEL /simplek8s/simplek8s.202602010000.x86-64.efi\n")
+	req := StageRequest{
+		Version:    "202603010000",
+		Running:    "202602010000",
+		Bootloader: BootloaderSyslinux,
+		Protect:    []string{"202601010000", ""},
+	}
+	p := protectedSet(req, root)
+	for _, ts := range []string{"202601010000", "202602010000", "202603010000"} {
+		if !p[ts] {
+			t.Fatalf("protectedSet missing %v: %v", ts, p)
+		}
+	}
+	if p[""] {
+		t.Fatal("empty Protect entry must be ignored")
+	}
+}
+
 // TestStagePartitionEndToEnd runs the full pure staging flow against an
 // httptest release server: download+verify, zstd extract, copy, bootloader
 // entry, and idempotency.

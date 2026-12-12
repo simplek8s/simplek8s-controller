@@ -50,9 +50,23 @@ func TestPreconds(t *testing.T) {
 	if !PrecondAbsent(absent) || PrecondAbsent(set("1")) {
 		t.Fatal("PrecondAbsent wrong")
 	}
-	q := PrecondQuiescent("5")
-	if !q(absent) || !q(set("5")) || q(set("6")) {
-		t.Fatal("PrecondQuiescent wrong")
+	q := PrecondAnchor("202601010000")
+	if !q(absent) || !q(set("202601010000")) || q(set("202602020000")) {
+		t.Fatal("PrecondAnchor wrong")
+	}
+	// A pinned goal freezes the quiescent anchor too (decision 35); an
+	// unknown (absent or malformed) marker is not a pin.
+	pinned := ParseUpdate(map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "202602020000"})
+	if q(pinned) || !GoalIsPinned(pinned) || GoalIsManaged(pinned) {
+		t.Fatal("PrecondAnchor must refuse a pinned goal")
+	}
+	managed := ParseUpdate(map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "202601010000"})
+	if !q(managed) || GoalIsPinned(managed) || !GoalIsManaged(managed) {
+		t.Fatal("PrecondAnchor must allow a managed goal")
+	}
+	unknown := ParseUpdate(map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "banana"})
+	if !q(unknown) || GoalIsPinned(unknown) || GoalIsManaged(unknown) {
+		t.Fatal("PrecondAnchor must allow an unknown (malformed) marker")
 	}
 	p := PrecondValue("7")
 	if p(absent) || p(set("6")) || !p(set("7")) {
@@ -77,6 +91,10 @@ func TestNextKernelBuild(t *testing.T) {
 	ann := md["annotations"].(map[string]any)
 	if ann[AnnNextKernel] != "202601010000" {
 		t.Fatalf("annotation = %v", ann[AnnNextKernel])
+	}
+	// The goal marker rides in the same patch (PLAN.md §3.6).
+	if ann[AnnGoalMarker] != "202601010000" {
+		t.Fatalf("marker = %v, want 202601010000", ann[AnnGoalMarker])
 	}
 
 	node.Metadata.Annotations = map[string]string{AnnNextKernel: "999"}
@@ -117,7 +135,7 @@ func TestNextKernelPatchTransition(t *testing.T) {
 	}
 
 	// Staging anchor over a quiescent (== running) value succeeds.
-	if err := PatchTransition(ctx, c, "n1", 3, NextKernelBuild("202602020000", PrecondQuiescent("202601010000"))); err != nil {
+	if err := PatchTransition(ctx, c, "n1", 3, NextKernelBuild("202602020000", PrecondAnchor("202601010000"))); err != nil {
 		t.Fatalf("staging anchor: %v", err)
 	}
 	if got := f.NodeAnnotation("n1", AnnNextKernel); got != "202602020000" {
@@ -125,7 +143,7 @@ func TestNextKernelPatchTransition(t *testing.T) {
 	}
 
 	// Staging anchor over a held (!= running) value aborts.
-	if err := PatchTransition(ctx, c, "n1", 3, NextKernelBuild("202603030000", PrecondQuiescent("202601010000"))); err != ErrAbort {
+	if err := PatchTransition(ctx, c, "n1", 3, NextKernelBuild("202603030000", PrecondAnchor("202601010000"))); err != ErrAbort {
 		t.Fatalf("want ErrAbort, got %v", err)
 	}
 	if got := f.NodeAnnotation("n1", AnnNextKernel); got != "202602020000" {
@@ -138,6 +156,79 @@ func TestNextKernelPatchTransition(t *testing.T) {
 	}
 	if got := f.NodeAnnotation("n1", AnnNextKernel); got != "202601010000" {
 		t.Fatalf("next-kernel = %q", got)
+	}
+	if got := f.NodeAnnotation("n1", AnnGoalMarker); got != "202601010000" {
+		t.Fatalf("marker = %q, want the same value", got)
+	}
+}
+
+// TestSupersedeGoalBuild covers decision 35: only a managed goal may be
+// moved, and a concurrent operator edit turns it into a pin and aborts.
+func TestSupersedeGoalBuild(t *testing.T) {
+	node := func(anns map[string]string) *kube.Node {
+		n := &kube.Node{}
+		n.Metadata.Name = "n1"
+		n.Metadata.ResourceVersion = "7"
+		n.Metadata.Annotations = anns
+		return n
+	}
+	cases := []struct {
+		name string
+		anns map[string]string
+		ok   bool
+	}{
+		{"managed", map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "202601010000"}, true},
+		{"pinned", map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "202512120000"}, false},
+		{"unknown-absent-marker", map[string]string{AnnNextKernel: "202601010000"}, false},
+		{"unknown-corrupt-marker", map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "banana"}, false},
+		{"goal-moved", map[string]string{AnnNextKernel: "202602020000", AnnGoalMarker: "202602020000"}, false},
+		{"absent", map[string]string{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			patch, ok := SupersedeGoalBuild("202601010000", "202608291203")(node(tc.anns))
+			if ok != tc.ok {
+				t.Fatalf("ok = %v, want %v", ok, tc.ok)
+			}
+			if !ok {
+				return
+			}
+			ann := patch["metadata"].(map[string]any)["annotations"].(map[string]any)
+			if ann[AnnNextKernel] != "202608291203" || ann[AnnGoalMarker] != "202608291203" {
+				t.Fatalf("patch = %v, want both keys at 202608291203", ann)
+			}
+		})
+	}
+}
+
+// TestCorrectGoalDeletesBothKeys: the safe-state deletion removes the
+// marker with the goal (never leaving a marker naming a deleted goal).
+func TestCorrectGoalDeletesBothKeys(t *testing.T) {
+	n := &kube.Node{}
+	n.Metadata.Name = "n1"
+	n.Metadata.ResourceVersion = "9"
+	n.Metadata.Annotations = map[string]string{
+		AnnNextKernel: "202601010000", AnnGoalMarker: "202601010000",
+	}
+	patch, ok := CorrectGoalBuild("202601010000", "")(n)
+	if !ok {
+		t.Fatal("want correction to delete")
+	}
+	ann := patch["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if v, present := ann[AnnNextKernel]; !present || v != nil {
+		t.Fatalf("next-kernel = %v, want nil", v)
+	}
+	if v, present := ann[AnnGoalMarker]; !present || v != nil {
+		t.Fatalf("marker = %v, want nil", v)
+	}
+	// A non-empty target rewrites both to the target.
+	patch, ok = CorrectGoalBuild("202601010000", "202602020000")(n)
+	if !ok {
+		t.Fatal("want correction to rewrite")
+	}
+	ann = patch["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if ann[AnnNextKernel] != "202602020000" || ann[AnnGoalMarker] != "202602020000" {
+		t.Fatalf("patch = %v", ann)
 	}
 }
 
