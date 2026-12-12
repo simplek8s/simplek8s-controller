@@ -116,6 +116,49 @@ func TestLeaseConflictClassification(t *testing.T) {
 	}
 }
 
+func TestLeaseHolderReported(t *testing.T) {
+	fake := kubetest.NewFakeAPI()
+	defer fake.Close()
+	creds, _ := kubetest.MakeCreds(t)
+	c, _ := fake.Client(creds.Dir)
+	cl := newClock()
+	ctx := context.Background()
+
+	a := NewLeaser(c, "default", LeaseName, "pod-a/uid-a", cl.Now)
+	if s := a.Sync(ctx); s != LeaseLeader {
+		t.Fatalf("a acquire: %v", s)
+	}
+	if got := a.Holder(); got != "" {
+		t.Fatalf("a holder: got %q, want empty (self)", got)
+	}
+
+	// A standby must report who holds the lease.
+	b := NewLeaser(c, "default", LeaseName, "pod-b/uid-b", cl.Now)
+	if s := b.Sync(ctx); s != LeaseNotLeader {
+		t.Fatalf("b standby: %v", s)
+	}
+	if got := b.Holder(); got != "pod-a/uid-a" {
+		t.Fatalf("b holder: got %q, want pod-a/uid-a", got)
+	}
+
+	// After taking over, b's foreign-holder memory clears.
+	cl.Advance(LeaseStaleAfter + time.Second)
+	if s := b.Sync(ctx); s != LeaseLeader {
+		t.Fatalf("b takeover: %v", s)
+	}
+	if got := b.Holder(); got != "" {
+		t.Fatalf("b holder after takeover: got %q, want empty (self)", got)
+	}
+
+	// a now sees the fresh foreign holder b.
+	if s := a.Sync(ctx); s != LeaseNotLeader {
+		t.Fatalf("a must stand by: %v", s)
+	}
+	if got := a.Holder(); got != "pod-b/uid-b" {
+		t.Fatalf("a holder: got %q, want pod-b/uid-b", got)
+	}
+}
+
 func TestSplitBrainSingleDecider(t *testing.T) {
 	fake := kubetest.NewFakeAPI()
 	defer fake.Close()

@@ -267,10 +267,12 @@ func (e *Engine) logLeaseTransition(state LeaseState) {
 		switch {
 		case first:
 			e.cfg.Log.Info("standby: another pod holds leadership",
-				"lease", e.cfg.LeaseName, "namespace", e.cfg.LeaseNamespace)
+				"lease", e.cfg.LeaseName, "namespace", e.cfg.LeaseNamespace,
+				"holder", e.leas.Holder())
 		case prev == LeaseLeader:
 			e.cfg.Log.Warn("lost leadership",
-				"lease", e.cfg.LeaseName, "namespace", e.cfg.LeaseNamespace)
+				"lease", e.cfg.LeaseName, "namespace", e.cfg.LeaseNamespace,
+				"holder", e.leas.Holder())
 		}
 	}
 }

@@ -46,6 +46,10 @@ type Leaser struct {
 	mu          sync.Mutex
 	lastRenewed time.Time
 	amLeader    bool
+	// holder is the identity of the last observed foreign holder, kept
+	// for diagnostics (the standby log names who leads). Empty when the
+	// last observation was the lease held by us (or no lease at all).
+	holder string
 }
 
 // NewLeaser builds a Leaser. identity is "<pod-name>/<pod-uid>".
@@ -63,6 +67,9 @@ func (l *Leaser) Sync(ctx context.Context) LeaseState {
 	if err != nil && !kube.IsNotFound(err) {
 		// API error: keep previous belief, deadline handles staleness
 		return l.belief(now)
+	}
+	if err == nil {
+		l.observeHolder(lease)
 	}
 
 	if err == nil && lease.Spec.HolderIdentity == l.identity {
@@ -95,6 +102,7 @@ func (l *Leaser) Sync(ctx context.Context) LeaseState {
 		if err := l.c.UpdateLease(ctx, lease); err == nil {
 			l.lastRenewed = now
 			l.amLeader = true
+			l.holder = ""
 			return LeaseLeader
 		} else if !kube.IsConflict(err) {
 			return LeaseNoValidLeader
@@ -112,6 +120,7 @@ func (l *Leaser) Sync(ctx context.Context) LeaseState {
 	if err := l.c.CreateLease(ctx, le); err == nil {
 		l.lastRenewed = now
 		l.amLeader = true
+		l.holder = ""
 		return LeaseLeader
 	} else if !kube.IsConflict(err) {
 		l.amLeader = false
@@ -134,6 +143,7 @@ func (l *Leaser) classify(ctx context.Context, now time.Time) LeaseState {
 		l.amLeader = false
 		return LeaseNoValidLeader
 	}
+	l.observeHolder(lease)
 	if lease.Spec.HolderIdentity == l.identity && freshHolder(lease, now) {
 		l.amLeader = true
 		l.lastRenewed = now
@@ -145,6 +155,16 @@ func (l *Leaser) classify(ctx context.Context, now time.Time) LeaseState {
 	}
 	l.amLeader = false
 	return LeaseNoValidLeader
+}
+
+// observeHolder records the identity seen in a fetched lease so logs can
+// name the current leader. Our own identity clears it.
+func (l *Leaser) observeHolder(lease *kube.Lease) {
+	if lease.Spec.HolderIdentity == l.identity {
+		l.holder = ""
+		return
+	}
+	l.holder = lease.Spec.HolderIdentity
 }
 
 // belief reports the local belief while honoring the renewal deadline:
@@ -166,6 +186,15 @@ func (l *Leaser) Leader() bool {
 	defer l.mu.Unlock()
 	now := l.now()
 	return l.amLeader && now.Sub(l.lastRenewed) <= LeaseStaleAfter
+}
+
+// Holder reports the identity of the last observed foreign lease holder
+// ("<pod-name>/<pod-uid>"), for diagnostics. It is empty while this pod
+// holds the lease, or before any observation of a foreign holder.
+func (l *Leaser) Holder() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.holder
 }
 
 // CanDecide reports whether the local renewal deadline has not expired
