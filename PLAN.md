@@ -1811,6 +1811,12 @@ configmap.data`, live coredns wire JSON). No nested documents, no
   it equal to the marker. Pods that predate the annotation leave it
   absent (`unknown`, not a pin), so an upgrade neither pins nor
   releases anything by itself.
+  **Downgrade caveat:** a pod that predates the annotation writes
+  `next-kernel` without the marker, so after rolling back to < v0.6.0
+  and upgrading again the marker is stale and every node reads as
+  **pinned** (frozen). Escape, once per node:
+  `kubectl annotate node <n> simplek8s.org/controller-next-kernel-`
+  (absent = `unknown` = not a pin); or release the pin the normal way.
 - **No plan object: pending update state is derived** (D11). There is
   no "active plan", no plan cancel, no per-version all-or-nothing:
   whether a reboot is pending follows from `next-kernel` vs `running` +
