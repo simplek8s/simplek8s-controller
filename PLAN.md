@@ -470,6 +470,63 @@ to clear (the RMW is skipped), and `failed` is never cleared: a failed
 node exits only via operator `DELETE` (below, decision 30), which
 returns it to `absent` for re-evaluation.
 
+**Goal provenance: `controller-next-kernel` and superseding a pending
+goal (decision 35).** `simplek8s.org/controller-next-kernel` is a
+**controller-computed** per-node annotation: the release ts the
+controller itself last installed as `next-kernel`. It is written and
+read only by the controller — the operator's knob stays `next-kernel` —
+and it carries no state of its own. Provenance is classified on the
+fresh read:
+
+- **managed** — `controller-next-kernel == next-kernel`: the goal is
+  the controller's own (bootstrap, fresh-stage anchor, adoption, or a
+  previous supersede) and may be moved.
+- **pinned** — the marker is present and `!= next-kernel`: an operator
+  edit; the goal is authoritative and staging never moves it.
+- **unknown** — the marker is absent, or present but not a well-formed
+  version (`Warn` once, keyed per node): _not_ a pin. The next
+  controller write of `next-kernel` (bootstrap, anchor, correction)
+  stamps the marker in the same patch, so a rollout of pods that
+  predate the annotation cannot pin nodes by omission.
+
+Pinning is implicit and persistent: editing `next-kernel` freezes the
+goal — the quiescent anchor included, so a pinned node receives **no**
+automatic updates — until the operator releases it, either by deleting
+`next-kernel` (bootstrap recreates value and marker) or by setting
+`next-kernel` equal to `controller-next-kernel`. Deleting the marker is
+not a release path; it only reads as `unknown`.
+
+**Supersede** — the one operation that moves a managed goal — runs in
+the same cycle as a successful window check, and only when all hold on
+the fresh read: (1) `res.Available` and `NewerTS(res.Latest,
+next-kernel)` (a switch to a lagging `updates.url` therefore never
+rolls a goal back) and `res.Latest != running`; (2) the goal is
+**managed**; (3) the M1 state is **absent or `requested`** — a queued
+request carries no version, so the reboot boots whatever `DEFAULT`
+names; `draining`/`rebooting` (in flight) and `completed`/`failed`
+(resting/mismatch states that govern no-retry) are excluded; (4) the
+verified index contains the artifact for this arch and the stage of
+this cycle succeeds.
+
+The order is the ordering invariant above, unchanged: stage (writes
+`DEFAULT`, purges) → `EnsureBootGoal` (idempotent; the "already staged"
+short circuit precedes the re-point, which supersede needs when the
+newest file is already present from an earlier attempt) → **one**
+conditional RMW on both keys (`controller-next-kernel := V`,
+`next-kernel := V`) with preconditions `next-kernel == goal` **and**
+`controller-next-kernel == goal`; a concurrent operator edit aborts it
+and is re-evaluated, never clobbered. No re-arm: `absent` has nothing
+to clear and `requested` stays queued. The cycle reports itself dirty,
+so the node is re-read before the enqueue decision.
+
+Retention protects the superseded goal for that stage
+(`StageRequest.Protect` → `protectedSet`), so the crash window between
+the `DEFAULT` write and the RMW always keeps a re-point target: the
+ungated reconciliation (§3.7) puts `DEFAULT` back on the goal the
+annotation still names. If the node reboots inside that window it lands
+on the newest with the old annotation — the adoption path (§3.4, item
+1b) and the held-goal reconverge heal it on the next window.
+
 **`failed` and cancel (decision 30).** `failed` stays an
 operator-alarm state: no one ever auto-enqueues a `failed` node.
 `DELETE /reboots/<node>` clears the M1 state (→ absent) — for an
@@ -612,17 +669,22 @@ a conditional RMW on the M1 nodestate primitives (read → precondition →
 patch carrying the read `resourceVersion`). M2 §3.5's table, as
 affected by M3:
 
+`controller-next-kernel` is never written alone: every controller write
+of `next-kernel` carries it in the same patch (decision 35, §3.4), and
+the §3.10 correction rewrites or deletes both together.
+
 | Writer     | Action                                                                    | Precondition                                                                                                                                                                                                                                                                         |
 | ---------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Local pod  | Bootstrap `next-kernel` (unchanged, M2)                                   | annotation absent.                                                                                                                                                                                                                                                                   |
-| Local pod  | Fresh-stage anchor `next-kernel := V` (unchanged, M2)                     | value at write time `== running` or absent.                                                                                                                                                                                                                                          |
+| Local pod  | Bootstrap `next-kernel` **and `controller-next-kernel`** (M2 + decision 35) | annotation absent.                                                                                                                                                                                                                                                                    |
+| Local pod  | Fresh-stage anchor `next-kernel := V` **and `controller-next-kernel := V`** (M2 + decision 35) | value at write time `== running` or absent; the goal is not **pinned** (`controller-next-kernel` absent, or `== next-kernel`).                                                                                                                                                        |
+| Local pod  | **Supersede a managed goal → `next-kernel := V`, `controller-next-kernel := V`** (M3, §3.4, decision 35) | window open; verified newest `V` strictly newer (`NewerTS`) and `!= running`; goal **managed** (`controller-next-kernel == next-kernel`); the artifact for `V` staged locally in this same session; M1 state absent or `requested`; re-checked on the fresh read (both keys) — a concurrent operator edit aborts. |
 | Local pod  | **State re-arm: clear the M1 reboot state** (M3, §3.4)                    | `next-kernel` changed to a well-formed version whose file is locally present on the partition, or staging completed a version `V` with `next-kernel == V`; state `completed` at write time (`absent` → RMW skipped, nothing to clear; never `failed`); re-checked on the fresh read. |
 | Local pod  | **Pod start: delete a leftover `reboot-eligible`** (M3, migration)        | the M2 marker annotation is present (never written again).                                                                                                                                                                                                                           |
-| Local pod  | **Goal correction → `next-kernel := <safe state>` or delete** (M3, §3.10) | value malformed (node state, ungated), or file absent and the verified index does not contain the value (window occurrence); re-checked on the fresh read.                                                                                                                           |
+| Local pod  | **Goal correction → `next-kernel := <safe state>` (and the marker, or both deleted)** (M3, §3.10) | value malformed (node state, ungated), or file absent and the verified index does not contain the value (window occurrence); re-checked on the fresh read. |
 | Local pod  | **Check claim → `update-last-check := O`** (M3, §3.4)                     | window open; stored value absent or older than the claimed occurrence `O`; re-checked on the fresh read.                                                                                                                                                                             |
 | Local pod  | **Reboot enqueue: `reboot-state := requested`** (M3, §3.4)                | its node reboot-eligible — well-formed `next-kernel`, non-quiescent, M1 state **absent**, goal file **locally present** (rule 4); `reboots.windows` open; re-checked on the fresh read.                                                                                              |
 | ~~Leader~~ | ~~Two-phase plan cancel/reset~~ (M2, **abolished**)                       | —                                                                                                                                                                                                                                                                                    |
-| Operator   | Any `next-kernel` edit (unchanged)                                        | none — the operator wins by definition.                                                                                                                                                                                                                                              |
+| Operator   | Any `next-kernel` edit (unchanged)                                        | none — the operator wins by definition; the edit also turns the goal **pinned** (the marker is not rewritten), which freezes automatic staging until the operator releases it (§3.4). |
 
 ### 3.7 Change-triggered bootloader reconciliation (TODO 9)
 
@@ -652,6 +714,11 @@ Mount + write happen only:
      and staging completion for a pinned value re-arms once the file is
      local (§3.4). A node is never rebooted into a kernel that is not
      on its partition.
+   A **pinned** goal (`controller-next-kernel != next-kernel`) is
+   honored as-is: no re-point to the newest, only to the pinned value
+   itself when it is locally present. Releasing the pin — deleting
+   `next-kernel`, or setting it equal to the marker — re-enters the
+   managed path on the same change trigger (§3.4, decision 35).
 3. **Folded into staging** — staging already has the partition mounted;
    the default is set in the same session (no extra mount). This is how
    a fresh stage and a re-stage converge.
@@ -669,6 +736,15 @@ Benign: the corrected goal is well-formed, and the enqueue path itself
 re-verifies file presence and re-points before any state RMW, so no
 reboot can consume the stale `DEFAULT` in between; the next
 change-triggered cycle (or pod start) completes the re-point.
+
+**Crash window around supersede (§3.4, decision 35).** Supersede writes
+`DEFAULT` in the staging session and the goal RMW after it. A crash or
+conflict in between leaves `DEFAULT` on the newest with the annotation
+on the previous goal: this path re-points `DEFAULT` back (the previous
+goal survived the purge by `StageRequest.Protect`), and if the node
+rebooted inside the window it comes back on the newest with the old
+annotation, which the adoption path (§3.4, item 1b) and the held-goal
+reconverge heal on the next window.
 
 ### 3.8 Observability
 
@@ -688,6 +764,12 @@ Existing events are kept (`QueueHeldNotReady`, `PDBBlocked`,
 each enqueue, and on each pin re-point; `Warn` on invalid config
 (last-valid-wins), on mismatch, and on each failed stale-ConfigMap
 delete attempt.
+`Info` once per (node, latest, reason) when a newer release is deferred
+(`update: newest release deferred`, field `reason` = `pinned` |
+`reboot in flight` | `resting state`) and on every goal supersede
+(`update: pending goal superseded`, fields `from`, `to`); `Debug`
+afterwards. (Before decision 35 the deferral was Debug-only, invisible
+in the field.)
 The `NoWindowsConfigured` rejection is returned in the API response and
 logged at `Info` (an expected operator-visible condition).
 
@@ -1579,6 +1661,7 @@ configmap.data`, live coredns wire JSON). No nested documents, no
 | 32  | Vixie cron (FreeBSD `crontab(5)`) is the normative syntax reference, superseding the K8s CronJob docs (decision 2)                                                                                                                                                                              | The K8s docs describe a subset without pinning names, steps, or dom/dow OR semantics; the FreeBSD man page is the complete Vixie text (names, lists+ranges mixing, steps, dom/dow OR, 0/7 Sunday) — one stable external reference instead of folklore; `?`-rejection is principled (not Vixie), not a divergence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 33  | `@<seconds>` accepted as an alias for `@every <N>s`; `@reboot` stays rejected                                                                                                                                                                                                                   | The numeric form is the last Vixie schedule form without a mapping; the clock-anchored alias is exact for window openness (only occurrence timestamps matter). `@reboot` has no occurrence set at all and cannot be mapped onto stateless evaluation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 34  | Re-arm rides transitions only: a goal-value change observed in-lifetime, a staging-completes event, or a goal correction install a new goal and may re-arm; a no-op observation (pod start rediscovering the applied goal with `DEFAULT` already correct) never re-arms                         | A completed mismatch resting state must survive pod restarts — otherwise every restart auto-retries broken versions, voiding the no-retry guarantee (found live in the W13 campaign: a pod restart cleared `completed` → re-enqueue → reboot into the broken kernel again). Residual: a crash between the bootloader write and the state RMW, followed by a restart before any new trigger, leaves `completed` stuck; the operator `DELETE` (→ absent → eligible) is the escape.                                                                                                                                                                                                                                                                                                      |
+| 35  | A per-node, controller-computed `simplek8s.org/controller-next-kernel` records the goal the controller itself installed. `next-kernel == controller-next-kernel` (**managed**) may be **superseded** by a newer verified release (stage → `EnsureBootGoal` → one RMW on both keys, only with M1 `absent`/`requested`); anything else is a **pin** that no automatic write moves — quiescent anchor included — until the operator deletes `next-kernel` or sets it equal to the marker | Without provenance a staged-but-unbooted goal is indistinguishable from a pin, so §3.6's "the operator wins by definition" forces the current behaviour: a node that has not rebooted keeps its old goal and reboots **one release behind** (observed live: two nodes rebooted into a three-release-old kernel while the newest was already published and staged by others). The alternative — an opt-in pin flag — fails **open** during a rollout (pods that predate the flag write `next-kernel` with no marker, so pins would be silently overridden); the computed marker fails **closed** (absent = unknown = not a pin, stamped by the next controller write). The marker carries the *value*, not a flag, so a concurrent operator edit desynchronizes it automatically and the two-key RMW aborts instead of clobbering. Supersede is limited to `absent`/`requested` because a request carries no version (the goal is the only source of truth) while in-flight and resting states belong to the orchestrator and the no-retry engine. The superseded goal is retention-protected across the stage, so the crash window always has a re-point target. Consequence for operators: a hand-edited `next-kernel` is a real pin now — visible in the Info deferral log — and the escape is deleting `next-kernel` (bootstrap recreates value and marker) or restoring the marker value. |
 
 ### 4.4 Flavors era (M5)
 
@@ -1713,6 +1796,19 @@ configmap.data`, live coredns wire JSON). No nested documents, no
   only re-points the bootloader `DEFAULT` (ungated); the reboot is the
   operator's explicit `POST /reboots`, or the automatic enqueue at the
   next open `reboots.windows`.
+- **A pinned goal freezes automatic updates; a managed goal is
+  superseded** (D35, new in v0.6.0). The controller records the goal it
+  installed itself in `simplek8s.org/controller-next-kernel`, so a node
+  that has not rebooted yet no longer reboots one release behind: at
+  the next window a newer verified release is staged over the
+  controller's own pending goal (`next-kernel` and the marker move
+  together, ordering invariant unchanged). Operator-facing consequence:
+  a hand-edited `next-kernel` now **pins** the node — no automatic
+  staging, and the quiescent anchor is frozen too — until the operator
+  deletes `next-kernel` (bootstrap recreates value and marker) or sets
+  it equal to the marker. Pods that predate the annotation leave it
+  absent (`unknown`, not a pin), so an upgrade neither pins nor
+  releases anything by itself.
 - **No plan object: pending update state is derived** (D11). There is
   no "active plan", no plan cancel, no per-version all-or-nothing:
   whether a reboot is pending follows from `next-kernel` vs `running` +
@@ -1859,6 +1955,19 @@ configmap.data`, live coredns wire JSON). No nested documents, no
   index → correction; safe-state precedence: running present / running
   absent → newest local / empty partition → annotation deleted,
   bootloader untouched).
+  **goal provenance (decision 35)**: managed goal (marker ==
+  `next-kernel`) + newer verified release → supersede (stage,
+  `EnsureBootGoal`, both-key RMW, cycle dirty); pinned goal (marker
+  present and different) → defer + Info log, nothing staged, the
+  quiescent anchor frozen; unknown marker (absent/corrupt) → managed on
+  the next controller write; M1 `absent`/`requested` supersede,
+  `draining`/`rebooting`/`completed`/`failed` defer; `NewerTS` blocks a
+  lagging repo; adoption after a superseded reboot needs no download; an
+  aborted RMW leaves the annotation untouched.
+- **`updatecore` (decision 35)**: `StageRequest.Protect` keeps a named
+  version across both the capacity pre-check purge and the retention
+  purge (`preserve`/`updates.max-percent-usage`), and never a foreign
+  flavor.
 - **bootloader (prune, §3.9)**: entry for our kernel with a missing
   file removed (including the distro's initial-entry shape and its
   in-block comment); top-of-file DOC header preserved verbatim;
@@ -1868,7 +1977,11 @@ configmap.data`, live coredns wire JSON). No nested documents, no
 - **nodestate**: enqueue build writes the four M1 state annotations in
   one patch; re-arm build (state→absent) precondition failures abort;
   check-claim build (absent → write, older → write, newer → skip, race →
-  abort).
+  abort); the provenance marker in the same patch as `next-kernel` for
+  bootstrap, anchor, adopt, supersede and correction (the correction
+  deletes both keys together); the supersede RMW aborts when either key
+  moved; an unparseable marker reads as `unknown` (warn once) and is
+  re-stamped.
 - **flavors (M5, §3.12)**: resolution (rpi4-only / mixed-first-wins /
   empty-unresolvable / x86-64-only / foreign-only; unresolvable ⇒
   callers skip, no negative caching); discovery (`PARTLABEL=boot`
@@ -2212,6 +2325,16 @@ Live on the 5-node test cluster (cp1, wk1, wk2 driven; cp2/cp3 converged unatten
 | W15 | PASS 2026-09-11 — `FRI` (uppercase) admitted on Friday immediately; `mon` held + `QueueHeldWindow`; 5-field minute-cron admitted exactly at the minute; `@300` and `@every 5m` held identically off-grid (exactness unit-tested).                                                                                                                                                                           | Real Vixie schedules on the cluster                    | `reboots.windows` with a 5-field cron + month/dow names (one minute-matched case, one non-matching), `@300` alongside `@every 5m` | names resolve (case-insensitive); the matching cron admits, the non-matching holds (`QueueHeldWindow`); `@300` opens exactly with `@every 5m` (D32, D33).                                                                                                                                                                                                                                                                                                                |
 | W16 | PASS 2026-09-11 — `[@every 5m, bogus]` + grace `0s` → both `WARN … keeping previous` (whole-key rejected); `POST` still accepted + held per the kept schedule.                                                                                                                                                                                                                                              | Invalid window config                                  | one bad entry in a good list; bad `*-window-grace`                                                                                | whole key rejected, last valid kept + warn; behavior unchanged (no spurious opens or closes).                                                                                                                                                                                                                                                                                                                                                                            |
 | W17 | PASS 2026-09-11 — stale `simplek8s-update-plans` CM: new leader attempted delete on first Run → 403 (old RBAC) + Warn (proves the acquisition edge + rollout-race cover); after applying the RBAC + next handover → deleted. `reboot-eligible` marker → deleted at pod restart. (A decoy CM in `default` was the wrong namespace — the real leftover lives in `simplek8s`.)                                 | Migration cleanup                                      | pre-create a stale `simplek8s-update-plans` ConfigMap and a leftover `reboot-eligible` annotation                                 | the leader deletes the ConfigMap (live RBAC `delete`); the pod deletes the leftover at start; no plan behavior remains.                                                                                                                                                                                                                                                                                                                                                  |
+
+#### W18–W19 — goal supersede and pin (planned, decision 35)
+
+Written with the v0.6.0 design (§3.4) and **not yet run**; they are the
+acceptance cases for the `controller-next-kernel` marker.
+
+| #   | Case     | Trigger                                                                                        | Expect                                                                                                                                                                                                                                                    |
+| --- | -------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W18 | supersede | node running A with a **managed** goal B staged but unbooted (`controller-next-kernel == next-kernel == B`); publish C; both windows open | next window: C staged, `DEFAULT` = C, `next-kernel` = `controller-next-kernel` = C, log `update: pending goal superseded from=B to=C`; the queued/next reboot boots **C** (not B); node ends quiescent on C.                                              |
+| W19 | pin      | operator sets `next-kernel := A2` (older/custom) on a managed node; publish C; windows open      | next window: **no** supersede, Info `update: newest release deferred` with `reason=pinned`, `DEFAULT`/marker untouched, no staging; reboot boots A2; the node then stays frozen across further windows (quiescent anchor included) until `next-kernel` is deleted (bootstrap recreates value + marker) or set equal to the marker. |
 
 ### 7.5 Board flavors campaign (F1–F5, 5/5 PASS)
 
