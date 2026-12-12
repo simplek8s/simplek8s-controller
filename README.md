@@ -1,6 +1,4 @@
-# SimpleK8s Controller & nodectl
-
-![SimpleK8s Controller logo](assets/icon.png)
+# <img src="assets/icon.png" alt="SimpleK8s Controller Logo" width="24"> SimpleK8s Controller & nodectl
 
 SimpleK8s is a **simple** Kubernetes distro: easy to install on a node,
 easy to keep updated as a cluster. This repo holds its two management
@@ -43,7 +41,9 @@ helm -n simplek8s upgrade simplek8s-controller \
 
 # schedule a reboot (no Service by design, via port-forward)
 kubectl port-forward -n simplek8s daemonset/simplek8s-controller 1880:8080 &
-curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+curl -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"nodes":["*"],"requestedBy":"user","force":false}' \
   http://127.0.0.1:1880/api/v1/reboots
 ```
