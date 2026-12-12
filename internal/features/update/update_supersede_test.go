@@ -162,6 +162,58 @@ func TestPinnedQuiescentAdoptFrozenLogs(t *testing.T) {
 	}
 }
 
+// TestFreshInstallDoesNotPin: a node with no update annotations (brand
+// new controller install) bootstraps the goal and the marker in one
+// patch, so the classification is managed — a fresh install can never
+// create an unwanted pin.
+func TestFreshInstallDoesNotPin(t *testing.T) {
+	h := newUpdateHarness(t, "6.18.48-simplek8s-"+tsGoal+" (amd64)", nil, []string{tsGoal})
+	h.repo.set(t, threeReleaseIndex())
+	h.tick()
+
+	if got := h.nextKernel(); got != tsNewest {
+		t.Fatalf("next-kernel = %q, want %s", got, tsNewest)
+	}
+	if got := h.marker(); got != tsNewest {
+		t.Fatalf("marker = %q, want %s (same patch as the goal)", got, tsNewest)
+	}
+	anns := map[string]string{
+		nodestate.AnnNextKernel: h.nextKernel(),
+		nodestate.AnnGoalMarker: h.marker(),
+	}
+	ui := nodestate.ParseUpdate(anns)
+	if nodestate.GoalIsPinned(ui) || !nodestate.GoalIsManaged(ui) {
+		t.Fatalf("fresh install classified as %+v, want managed", ui)
+	}
+}
+
+// TestInheritedGoalIsUnknownNotPinned: a node that arrives with
+// next-kernel already set and no marker (a pre-0.6 install, or an
+// operator edit made before the upgrade) is *unknown*: not frozen
+// (the quiescent anchor stamps the marker) and not supersedable while
+// the goal is held — it keeps 0.5.x behaviour, never a silent pin.
+func TestInheritedGoalIsUnknownNotPinned(t *testing.T) {
+	h := newUpdateHarness(t, "6.18.48-simplek8s-"+tsOld+" (amd64)",
+		map[string]string{nodestate.AnnNextKernel: tsGoal},
+		[]string{tsOld, tsGoal})
+	h.store.defGoal = tsGoal
+	h.repo.set(t, threeReleaseIndex())
+	h.tick()
+
+	if got := h.nextKernel(); got != tsGoal {
+		t.Fatalf("next-kernel = %q, want the inherited goal untouched", got)
+	}
+	if got := h.marker(); got != "" {
+		t.Fatalf("marker = %q, want absent (unknown is not a pin)", got)
+	}
+	if len(h.store.stagedVersions()) != 0 {
+		t.Fatalf("staged = %v, want none (deferred, like 0.5.x)", h.store.stagedVersions())
+	}
+	if !h.logHas(`reason="unknown marker"`) {
+		t.Fatalf("missing unknown-marker deferral log:\n%s", h.logs())
+	}
+}
+
 // TestUnknownMarkerIsNotAPin: a quiescent node whose marker is absent
 // (pods that predate the annotation, operator-deleted goal) is *not*
 // pinned — the anchor proceeds and stamps the marker.
