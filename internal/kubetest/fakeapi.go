@@ -296,7 +296,7 @@ func (f *FakeAPI) handle(w http.ResponseWriter, r *http.Request) {
 		f.patchNode(w, r, strings.TrimPrefix(path, "api/v1/nodes/"))
 	case path == "api/v1/pods" && r.Method == http.MethodGet:
 		f.listPods(w)
-	case strings.HasPrefix(path, "/api/v1/namespaces/") && strings.HasSuffix(path, "/eviction"):
+	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.HasSuffix(path, "/eviction"):
 		f.evict(w, r, path)
 	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.Contains(path, "/pods/") && r.Method == http.MethodDelete:
 		// Note: f.mu is already held by handle; delete inline.
