@@ -81,10 +81,20 @@ type ObjectMeta struct {
 	GenerateName      string            `json:"generateName,omitempty"`
 	UID               string            `json:"uid,omitempty"`
 	ResourceVersion   string            `json:"resourceVersion,omitempty"`
+	CreationTimestamp *Time             `json:"creationTimestamp,omitempty"`
 	Annotations       map[string]string `json:"annotations,omitempty"`
 	Labels            map[string]string `json:"labels,omitempty"`
 	OwnerReferences   []OwnerReference  `json:"ownerReferences,omitempty"`
 	DeletionTimestamp *Time             `json:"deletionTimestamp,omitempty"`
+}
+
+// CreatedAt returns the object creation time, or the zero time when the
+// API did not include it.
+func (m ObjectMeta) CreatedAt() time.Time {
+	if m.CreationTimestamp == nil {
+		return time.Time{}
+	}
+	return time.Time(*m.CreationTimestamp)
 }
 
 // Terminating reports whether a deletion has been requested.

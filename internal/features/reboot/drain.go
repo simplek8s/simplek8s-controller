@@ -36,9 +36,24 @@ func (f *Feature) runDrain(ctx context.Context, node *kube.Node, st *nodestate.N
 		if p.Spec.NodeName != node.Metadata.Name {
 			continue
 		}
-		if evictable(p) {
-			toEvict = append(toEvict, *p)
+		if !evictable(p) {
+			continue
 		}
+		// A managed pod that appears on the cordoned node after the drain
+		// started cannot be moved by eviction: its owner (ReplicaSet,
+		// Deployment, Job, ...) recreates it on the same node because the
+		// pod template pins spec.nodeName, bypassing the scheduler and the
+		// cordon. Evicting it again would only churn pods until the drain
+		// timeout. Treat it as node-bound and skip it, like a DaemonSet pod:
+		// the reboot will terminate it and its owner will recreate it after
+		// the node comes back.
+		if nodeBoundAfter(p, st.State.Since) {
+			key := podKey(p)
+			f.noteEvent("node-bound:"+node.Metadata.Name+":"+key, node.Metadata.Name, "DrainSkippedNodeBound",
+				fmt.Sprintf("pod %s (owner %s) was recreated on the cordoned node after the drain started; treating it as node-bound and skipping it (the reboot will terminate it)", key, ownerKey(p)), true, true)
+			continue
+		}
+		toEvict = append(toEvict, *p)
 	}
 	if len(toEvict) == 0 {
 		return drainDone, ""
@@ -90,6 +105,45 @@ func (f *Feature) runDrain(ctx context.Context, node *kube.Node, st *nodestate.N
 		}
 	}
 	return drainPending, ""
+}
+
+// nodeBoundAfter reports whether a managed pod was created on the node
+// after the drain started. On a cordoned node the scheduler cannot place
+// new pods; a fresh managed pod therefore came back from its owner with
+// spec.nodeName pinned in the pod template (the nodeName bypasses the
+// scheduler and the cordon). Eviction cannot make progress on it.
+// The five-second allowance (nodeBoundAllowance) avoids classifying a pod
+// created just before the drain started as node-bound: reboot-state.since
+// has second precision while creationTimestamp comes from the API
+// server's clock, so the margin also absorbs a few seconds of skew
+// between the leader and the API server. A zero since (no valid drain
+// start) classifies nothing.
+func nodeBoundAfter(p *kube.Pod, since time.Time) bool {
+	if since.IsZero() || unmanaged(p) {
+		return false
+	}
+	created := p.Metadata.CreatedAt()
+	if created.IsZero() {
+		return false
+	}
+	return created.After(since.Add(nodeBoundAllowance))
+}
+
+// nodeBoundAllowance absorbs the truncation of reboot-state.since to whole
+// seconds (~1s) plus a few seconds of clock skew between the leader and
+// the API server.
+const nodeBoundAllowance = 5 * time.Second
+
+func podKey(p *kube.Pod) string {
+	return p.Metadata.Namespace + "/" + p.Metadata.Name
+}
+
+func ownerKey(p *kube.Pod) string {
+	if len(p.Metadata.OwnerReferences) == 0 {
+		return "none"
+	}
+	o := p.Metadata.OwnerReferences[0]
+	return o.Kind + "/" + o.Name
 }
 
 // denyBackoff grows 5s * 2^(count-1), capped at 60s (decision 19).

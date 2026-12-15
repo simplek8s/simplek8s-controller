@@ -26,6 +26,7 @@ type Pod struct {
 	Namespace   string
 	NodeName    string
 	Phase       string
+	Created     time.Time
 	Labels      map[string]string
 	Annotations map[string]string
 	Owners      []string // owner kinds, e.g. "DaemonSet", "Node", "ReplicaSet"
@@ -395,6 +396,9 @@ func (f *FakeAPI) listPods(w http.ResponseWriter) {
 	items := []map[string]any{}
 	for _, p := range f.pods {
 		md := map[string]any{"name": p.Name, "namespace": p.Namespace, "labels": p.Labels, "annotations": p.Annotations}
+		if !p.Created.IsZero() {
+			md["creationTimestamp"] = p.Created.UTC().Format(time.RFC3339Nano)
+		}
 		if p.Terminating {
 			md["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 		}

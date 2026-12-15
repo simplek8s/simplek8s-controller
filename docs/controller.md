@@ -60,10 +60,10 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata
 # controller events, all in the "default" namespace (Node is a
 # cluster-scoped subject): reboots (RebootDraining, RebootIssued,
 # RebootCommandIssued, RebootCompleted, RebootFailed, PDBBlocked,
-# QueuePaused, QueueHeldNotReady, CorruptRebootState, NodeDisappeared,
-# UncordonBlocked) and updates (UpdateAvailable, UpdateStaged,
-# UpdateStagingSkipped, UpdateApplied, UpdateMismatch,
-# UpdateGoalCorrected, UpdateHeldWindow, QueueHeldWindow).
+# DrainSkippedNodeBound, QueuePaused, QueueHeldNotReady,
+# CorruptRebootState, NodeDisappeared, UncordonBlocked) and updates
+# (UpdateAvailable, UpdateStaged, UpdateStagingSkipped, UpdateApplied,
+# UpdateMismatch, UpdateGoalCorrected, UpdateHeldWindow, QueueHeldWindow).
 kubectl -n default get events --sort-by=.metadata.creationTimestamp
 kubectl -n default get events --field-selector "involvedObject.name=node-1"
 
@@ -136,6 +136,15 @@ Completion evidence: the leader transitions `rebooting`→`completed` only
 when the node is Ready **and** either the local pod confirmed the boot ID
 change (`confirmedAt`) or the leader itself observed the node NotReady
 after `issuedAt` (covers the executor pod dying before confirming).
+
+**Node-bound pods.** A managed pod that shows up on the cordoned node
+*after* the drain started is node-bound: its owner is
+recreating it there because the pod template pins `spec.nodeName`, which
+bypasses both the scheduler and the cordon. Evicting it again would only
+churn pods until `reboots.drain-timeout`. The controller treats it like a
+DaemonSet pod — skips it, emits a `DrainSkippedNodeBound` warning, and
+lets the reboot terminate it; its owner recreates it after the node comes
+back. Unmanaged pods keep their existing block-until-force semantics.
 
 ## Deployment
 

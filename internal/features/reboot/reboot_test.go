@@ -447,6 +447,112 @@ func TestDaemonSetAndStaticPodsSkipped(t *testing.T) {
 	}
 }
 
+func TestNodeBoundPodSkippedAfterRecreation(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	h.node("w1")
+	old := h.pod("app", "p1", "w1", "ReplicaSet")
+	old.Created = h.cl.Now().Add(-time.Hour)
+	// An unmanaged pod blocks the drain without force: it keeps the node
+	// draining so the node-bound skip can be exercised across two cycles.
+	blocker := h.pod("default", "orphan", "w1")
+	blocker.Created = h.cl.Now().Add(-time.Hour)
+	h.request("w1", false)
+	h.leader()
+	h.orch() // admission: requested -> draining
+	if got := h.stateOf("w1"); got != nodestate.Draining {
+		t.Fatalf("state = %q, want draining", got)
+	}
+	h.orch() // drain evicts the pod that existed before the drain
+	// The owner recreates the pod on the cordoned node because the pod
+	// template pins spec.nodeName. The next cycle must skip it instead of
+	// evicting it forever, like a DaemonSet pod.
+	replacement := h.pod("app", "p2", "w1", "ReplicaSet")
+	replacement.Created = h.cl.Now().Add(nodeBoundAllowance + time.Second)
+	h.orch() // skip the node-bound replacement; the unmanaged pod still blocks
+	if got := h.stateOf("w1"); got != nodestate.Draining {
+		t.Fatalf("state = %q, want draining (unmanaged pod still blocks)", got)
+	}
+	if n := h.eventCount("DrainSkippedNodeBound"); n != 1 {
+		t.Fatalf("DrainSkippedNodeBound events = %d, want 1", n)
+	}
+	h.orch() // second drain cycle: the rate-limited edge must not repeat
+	if n := h.eventCount("DrainSkippedNodeBound"); n != 1 {
+		t.Fatalf("DrainSkippedNodeBound events = %d, want 1 (no repeat)", n)
+	}
+	h.fake.RemovePod("default", "orphan") // operator clears the blocker
+	h.orch()                              // only the skipped node-bound pod remains: drain completes
+	if got := h.stateOf("w1"); got != nodestate.Rebooting {
+		t.Fatalf("state = %q, want rebooting (node-bound pod skipped)", got)
+	}
+}
+
+func TestUnmanagedPodCreatedAfterDrainStillBlocks(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	h.node("w1")
+	h.request("w1", false)
+	h.leader()
+	h.orch() // admission: requested -> draining
+	if got := h.stateOf("w1"); got != nodestate.Draining {
+		t.Fatalf("state = %q, want draining", got)
+	}
+	orphan := h.pod("default", "fresh-orphan", "w1") // no owners
+	orphan.Created = h.cl.Now().Add(2 * time.Second)
+	h.orch()
+	if got := h.stateOf("w1"); got != nodestate.Draining {
+		t.Fatalf("state = %q, want draining (unmanaged pod keeps blocking)", got)
+	}
+	if n := h.eventCount("DrainSkippedNodeBound"); n != 0 {
+		t.Fatalf("DrainSkippedNodeBound events = %d, want 0", n)
+	}
+}
+
+func TestNodeBoundAllowance(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	h.node("w1")
+	// An unmanaged blocker keeps the node draining across the checks below.
+	blocker := h.pod("default", "orphan", "w1")
+	blocker.Created = h.cl.Now().Add(-time.Hour)
+	h.request("w1", false)
+	h.leader()
+	h.orch() // admission: requested -> draining; since = 12:00:00
+	if got := h.stateOf("w1"); got != nodestate.Draining {
+		t.Fatalf("state = %q, want draining", got)
+	}
+	// Created within the 5s allowance: not node-bound, so evicted like any
+	// other managed pod.
+	edge := h.pod("app", "p-edge", "w1", "ReplicaSet")
+	edge.Created = h.cl.Now().Add(1500 * time.Millisecond)
+	h.orch()
+	if got := h.stateOf("w1"); got != nodestate.Draining {
+		t.Fatalf("state = %q, want draining (blocker keeps it draining)", got)
+	}
+	if n := h.eventCount("DrainSkippedNodeBound"); n != 0 {
+		t.Fatalf("DrainSkippedNodeBound events = %d, want 0 (within allowance)", n)
+	}
+	// Created outside the allowance: node-bound and skipped.
+	beyond := h.pod("app", "p-beyond", "w1", "ReplicaSet")
+	beyond.Created = h.cl.Now().Add(nodeBoundAllowance + time.Second)
+	h.orch()
+	if n := h.eventCount("DrainSkippedNodeBound"); n != 1 {
+		t.Fatalf("DrainSkippedNodeBound events = %d, want 1 (beyond allowance)", n)
+	}
+	h.fake.RemovePod("default", "orphan")
+	h.orch() // the evicted edge pod is terminating and p-beyond is skipped
+	if got := h.stateOf("w1"); got != nodestate.Rebooting {
+		t.Fatalf("state = %q, want rebooting", got)
+	}
+}
+
+func TestNodeBoundAfterZeroSince(t *testing.T) {
+	p := &kube.Pod{}
+	p.Metadata.OwnerReferences = []kube.OwnerReference{{Kind: "ReplicaSet", Name: "rs"}}
+	ts := kube.Time(time.Now())
+	p.Metadata.CreationTimestamp = &ts
+	if nodeBoundAfter(p, time.Time{}) {
+		t.Fatal("zero since must never classify a pod as node-bound")
+	}
+}
+
 func TestNoEffectFails(t *testing.T) {
 	h := newHarness(t, harnessOpts{})
 	h.driveToRebooting("w1", false)

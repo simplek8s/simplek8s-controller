@@ -47,9 +47,10 @@ func pdbBlocked(node *kube.Node, pdbs []kube.PodDisruptionBudget, allPods []kube
 }
 
 // evictable reports whether the drain would remove the pod (i.e. the pod
-// is NOT on the drain skip list, 3.5 step 4). Unmanaged pods (no
-// ownerReferences) are evictable: without force the drain blocks on
-// them, with force they are deleted.
+// is NOT on the drain skip list: DaemonSet-managed or a mirror of a
+// static pod). Unmanaged pods (no ownerReferences) are evictable: without
+// force the drain blocks on them, with force they are deleted. Node-bound
+// pods are skipped separately in runDrain (decision 36).
 func evictable(p *kube.Pod) bool {
 	if p.Metadata.Terminating() {
 		return false
