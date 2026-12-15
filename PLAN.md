@@ -48,6 +48,7 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 | M2  | Distro updates (signed check, staging, `next-kernel`)           | Implemented; E2E campaign in progress (§7.3)                                                                                                              |
 | M3  | Maintenance windows, update reboot loop, boot-partition hygiene | Shipped 2026-09-11 (W1–W17 17/17 PASS, builds `f3b329a`/`b1c6da5`, 34 decisions)                                                                          |
 | M3+ | Goal provenance: supersede a managed goal, real operator pins (decision 35) | Shipped 2026-12-12 in v0.6.1 (W18–W19 PASS live, §7.4)                                                                                          |
+| M1+ | Node-bound pods: skip managed pods recreated on the cordoned node after the drain start (decision 36) | Shipped 2026-12-15 in v0.6.2 (W20 PASS live, §7.4)                                                                                          |
 | M5  | Board flavors for updates + boot-device verification            | Shipped 2026-09-16 (F1–F5 5/5 PASS, 8 decisions, §7.5)                                                                                                    |
 | M6  | Local-node admin CLI (`nodectl`)                                | Shipped 2026-09-17 (C1–C8 PASS incl. grub + syslinux + rpi, 21 decisions, §7.6)                                                                           |
 | M7  | `nodectl selfupdate` + daily auto-check                         | Shipped 2026-09-21 (S1–S6 PASS live x86-64 + rpi4 + fake channel, 13 decisions, §7.7)                                                                     |
@@ -2349,6 +2350,21 @@ Release timestamps are written `A` (running), `B` (held goal) and `N`
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | W18 | **PASS** — two workers held a **managed** goal B (staged, unbooted) while running A; after N was published, the next window staged it, re-pointed `DEFAULT` and moved both keys in one RMW: `update: pending goal superseded` (`from=B to=N`), `DEFAULT` naming N, `next-kernel` = `controller-next-kernel` = N, and B survived the retention purge. A quiescent node with an unknown marker staged **and anchored** N in one pass and was stamped. A node whose held goal was inherited from a pre-0.6 Controller stayed deferred with `reason="unknown marker"` — the documented fail-closed behaviour. |
 | W19 | **PASS** — pinning a worker to its running version A (marker B) re-pointed `DEFAULT` back to A within seconds, staged nothing, and logged the freeze once as `update: newest release deferred … reason="pinned"`; that log is the v0.6.1 fix (on the adoption path, where the newest is already local, v0.6.0 returned silently). Releasing the pin (deleting `next-kernel`) bootstrapped A and the next window **adopted** the already-staged newest with no download. |
+
+#### W20 — node-bound pod skip (decision 36, PASS 2026-12-15)
+
+Live on the test cluster: a worker (`wk1`) running release A with a
+Deployment whose pod template pins `spec.nodeName` (Recreate, one
+replica), and a pending already-staged release B as `next-kernel`. The
+pre-fix incident on the same shape (controller v0.6.1) ended in
+`RebootFailed: drain timed out after 10m0s` after minutes of pod churn.
+`reboots.windows` stayed closed: a **forced** request was used so
+update-eligible nodes could not auto-enqueue; the drain path and the
+node-bound classification are force-independent.
+
+| #   | Result (2026-12-15 live)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W20 | **PASS** — `RebootDraining` (cordon), the pre-existing pinned pod evicted once; two owner recreations inside the 5 s allowance were evicted as usual, then the next recreation was classified node-bound: one Warning `DrainSkippedNodeBound` naming pod + owner, no further evictions; drain finished in ~10 s (vs the 10 m timeout of the incident), `RebootIssued` → reboot into the already-staged B → `RebootCompleted`, node Ready + uncordoned + `UpdateApplied`. The skipped pod kept its UID and its container restarted ready on the node; no `RebootFailed`, queue not paused. |
 
 ### 7.5 Board flavors campaign (F1–F5, 5/5 PASS)
 
