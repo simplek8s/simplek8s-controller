@@ -86,7 +86,7 @@ func runCheck(log *slog.Logger, args []string) int {
 		fmt.Printf("remote-ts:\n")
 		seen := map[string]bool{}
 		for file := range sums {
-			if ts, fa, ok := updatecore.ParseKernelRelease(file); ok && fa == flavor && !seen[ts] {
+			if ts, fa, ok := updatecore.ParseImgRelease(file); ok && fa == flavor && !seen[ts] {
 				seen[ts] = true
 				fmt.Printf("  %s\n", ts)
 			}

@@ -24,9 +24,9 @@ const (
 // node can run one, hold a second and need staging of a third.
 func threeReleaseIndex() map[string][]byte {
 	return map[string][]byte{
-		"simplek8s." + tsOld + ".x86-64.efi.zst":    []byte("k1"),
-		"simplek8s." + tsGoal + ".x86-64.efi.zst":   []byte("k2"),
-		"simplek8s." + tsNewest + ".x86-64.efi.zst": []byte("k3"),
+		"simplek8s." + tsOld + ".x86-64.img.zst":    []byte("k1"),
+		"simplek8s." + tsGoal + ".x86-64.img.zst":   []byte("k2"),
+		"simplek8s." + tsNewest + ".x86-64.img.zst": []byte("k3"),
 	}
 }
 

@@ -30,11 +30,6 @@ type StageRequest struct {
 	MaxPercentUsage int    // updates.max-percent-usage
 	Running         string // running ts (never deleted)
 	Bootloader      BootloaderType
-	// EfiChecksum is the verified index hash of the bare .efi
-	// (PLAN-M6 auto-overwrite). Empty keeps the historical
-	// name-only idempotency; set, a same-name file with different
-	// bytes is replaced (warned) instead of skipped.
-	EfiChecksum string
 	// NoRepoint stages without re-pointing the bootloader default
 	// (PLAN-M6 `update --next-kernel=false`). Default false keeps
 	// the controller behavior (always re-point).
@@ -69,18 +64,6 @@ func versionFromStoredKernel(filename string) (string, bool) {
 // (the .efi image: kernel + initrd).
 func kernelStoredName(ts, arch string) string {
 	return "simplek8s." + ts + "." + arch + ".efi"
-}
-
-// ArtifactFileName is the compressed artifact filename in the repo
-// (zstd of the .efi image).
-func ArtifactFileName(ts, arch string) string {
-	return kernelArtifactName(ts, arch)
-}
-
-// kernelArtifactName is the compressed artifact filename in the repo
-// (zstd of the .efi image).
-func kernelArtifactName(ts, arch string) string {
-	return "simplek8s." + ts + "." + arch + ".efi.zst"
 }
 
 // ownFlavorEntries drops kernels whose arch differs from the staging
@@ -136,7 +119,7 @@ func protectedSet(req StageRequest, partRoot string) map[string]bool {
 }
 
 // stagePartition stages req onto the mounted partition at partRoot.
-// workDir is a scratch dir (pod temp) for the download + extracted kernel.
+// workDir is a scratch dir (pod temp) for the download + extracted image.
 // log reports the significant steps (download/verify, extract, write);
 // pass discardLogger for pure unit tests.
 func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRequest, partRoot, dir, workDir string) error {
@@ -145,76 +128,49 @@ func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRe
 	}
 	stored := kernelStoredName(req.Version, req.Arch)
 	storedPath := filepath.Join(partRoot, dir, stored)
-
-	// 1. idempotency: already staged -> nothing to do. With an
-	// EfiChecksum (CLI path) the gate is hash-based: same bytes
-	// skip, same name with different bytes fall through to a warned
-	// replace. Without it the historical name-only skip stands
-	// (controller path, unchanged).
-	if fileExists(storedPath) {
-		if req.EfiChecksum == "" {
-			log.Debug("update: kernel already staged, skipping", "version", req.Version, "stored", stored)
-			return nil
-		}
-		if sum, serr := sha256File(storedPath); serr == nil && strings.EqualFold(sum, req.EfiChecksum) {
-			log.Debug("update: kernel already staged (hash-verified), skipping", "version", req.Version, "stored", stored)
-			return nil
-		}
-		log.Warn("update: staged file differs from verified hash; replacing", "version", req.Version, "stored", stored)
-	}
 	log.Debug("update: staging release", "version", req.Version, "stored", stored)
 
-	// 2. download the artifact and verify its sha256 (verified index).
+	// 1. download the release image and verify its sha256 (verified index).
 	artifact := req.ArtifactFile
 	if artifact == "" {
-		artifact = kernelArtifactName(req.Version, req.Arch)
+		artifact = ImageArtifactName(req.Version, req.Arch)
 	}
 	artPath := filepath.Join(workDir, artifact)
 	url := strings.TrimSuffix(req.RepoBase, "/") + "/" + artifact
 	if err := downloadAndVerify(ctx, c, url, req.Checksum, artPath); err != nil {
 		os.Remove(artPath)
-		log.Warn("update: kernel download/verify failed", "version", req.Version, "artifact", artifact, "err", err)
+		log.Warn("update: image download/verify failed", "version", req.Version, "artifact", artifact, "err", err)
 		return fmt.Errorf("download %s: %w", artifact, err)
 	}
 	var dlBytes int64
 	if st, serr := os.Stat(artPath); serr == nil {
 		dlBytes = st.Size()
 	}
-	log.Info("update: kernel downloaded", "version", req.Version, "artifact", artifact, "bytes", dlBytes)
+	log.Info("update: release image downloaded", "version", req.Version, "artifact", artifact, "bytes", dlBytes)
 	defer os.Remove(artPath)
 
-	// 3. extract the kernel to the scratch dir.
-	extPath := filepath.Join(workDir, stored)
-	if err := extractZstd(artPath, extPath); err != nil {
-		os.Remove(extPath)
-		log.Warn("update: kernel extract failed", "version", req.Version, "artifact", artifact, "err", err)
+	// 2. extract the kernel + managed boot payload from the image.
+	img, err := extractImage(artPath, workDir, req.Version, req.Arch)
+	if err != nil {
+		os.RemoveAll(filepath.Join(workDir, "extracted"))
+		log.Warn("update: image extract failed", "version", req.Version, "artifact", artifact, "err", err)
 		return fmt.Errorf("extract %s: %w", artifact, err)
 	}
-	defer os.Remove(extPath)
-	extSize, err := statSize(extPath)
-	if err != nil {
-		return err
-	}
-	log.Debug("update: kernel extracted", "version", req.Version, "stored", stored, "bytes", extSize)
-
-	// 3b. decompression check (CLI path): the extracted bytes must
-	// match the verified bare-.efi hash — integrity beyond the zstd
-	// frame checksum. Skipped without EfiChecksum (controller path).
-	if req.EfiChecksum != "" {
-		sum, serr := sha256File(extPath)
-		if serr != nil {
-			return serr
-		}
-		if !strings.EqualFold(sum, req.EfiChecksum) {
-			os.Remove(extPath)
-			return fmt.Errorf("extracted %s mismatch vs verified hash", stored)
-		}
+	defer os.RemoveAll(filepath.Join(workDir, "extracted"))
+	log.Debug("update: kernel extracted", "version", req.Version, "stored", stored, "bytes", img.KernelSize)
+	if len(img.Files) > 0 {
+		log.Debug("update: boot payload extracted", "version", req.Version, "files", len(img.Files))
 	}
 
-	// 3c. dry run: exact plan, zero partition writes (the download +
+	payloadSize := img.KernelSize
+	for _, f := range img.Files {
+		payloadSize += f.Size
+	}
+
+	// 3. dry run: exact plan, zero partition writes (the download +
 	// extract above went to scratch, off-partition).
 	if req.DryRun {
-		return stageDryRun(log, req, partRoot, dir, stored, extSize)
+		return stageDryRun(log, req, partRoot, dir, stored, img.KernelSize, img.Files)
 	}
 
 	protected := protectedSet(req, partRoot)
@@ -229,42 +185,57 @@ func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRe
 		return nil
 	}
 
-	// 4. capacity pre-check: make room for the new kernel by purging the
-	// oldest unprotected versions.
+	// 4. capacity pre-check BEFORE any partition write (PLAN.md §3.17):
+	// make room for the kernel plus all managed payload files by purging
+	// the oldest unprotected kernels.
 	_, free, _, err := PathInfo(partRoot)
 	if err != nil {
 		return err
 	}
-	if free < uint64(extSize) {
+	need := uint64(payloadSize)
+	if free < need {
 		entries, lerr := listKernels(partRoot, dir)
 		if lerr != nil {
 			return lerr
 		}
-		toDelete := planPurge(ownFlavorEntries(entries, req.Arch), protected, 0, free, uint64(extSize))
+		toDelete := planPurge(ownFlavorEntries(entries, req.Arch), protected, 0, free, need)
 		if err := purge(toDelete); err != nil {
 			return err
 		}
 		if _, free, _, err = PathInfo(partRoot); err != nil {
 			return err
 		}
-		if free < uint64(extSize) {
-			return fmt.Errorf("not enough space on boot partition for %s: free %d, need %d", stored, free, extSize)
+		if free < need {
+			return fmt.Errorf("not enough space on boot partition for release %s: free %d, need %d", req.Version, free, need)
 		}
 	}
 
-	// 5. copy the kernel onto the partition.
+	// 5. write the kernel.
 	if err := os.MkdirAll(filepath.Join(partRoot, dir), 0755); err != nil {
 		return err
 	}
-	if err := copyFile(extPath, storedPath); err != nil {
+	if err := copyFile(img.KernelPath, storedPath); err != nil {
 		return fmt.Errorf("write %s: %w", stored, err)
 	}
 	log.Debug("update: kernel written to boot partition", "version", req.Version, "stored", stored)
 
+	// 5b. write the managed boot payload files (only those present in the
+	// release image; fixed names, no firmware/microcode versioning).
+	for _, f := range img.Files {
+		dst := filepath.Join(partRoot, filepath.FromSlash(f.Rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", f.Rel, err)
+		}
+		if err := copyFile(f.Src, dst); err != nil {
+			return fmt.Errorf("write %s: %w", f.Rel, err)
+		}
+		log.Debug("update: boot payload file written", "version", req.Version, "file", f.Rel, "bytes", f.Size)
+	}
+
 	// 6. point the bootloader default at the new kernel. The path is rooted
 	// at the boot-partition mount point (leading "/"), matching the
 	// reference syslinux/rpi layout. NoRepoint (CLI
-	// `--next-kernel=false`) stages the file and stops here.
+	// `--next-kernel=false`) stages the files and stops here.
 	if req.NoRepoint {
 		log.Debug("update: leaving bootloader default untouched", "version", req.Version, "stored", stored)
 	} else if err := SetBootloaderDefault(req.Bootloader, partRoot, "/"+filepath.Join(dir, stored), "/"); err != nil {
@@ -290,7 +261,7 @@ func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRe
 // partition (PLAN-M6 `--dry-run`): the artifact was already
 // downloaded + extracted to scratch, so sizes and purge previews are
 // exact. Read-only on the partition (statfs + listings).
-func stageDryRun(log Logger, req StageRequest, partRoot, dir, stored string, extSize int64) error {
+func stageDryRun(log Logger, req StageRequest, partRoot, dir, stored string, kernelSize int64, payload []payloadFile) error {
 	total, free, _, err := PathInfo(partRoot)
 	if err != nil {
 		return err
@@ -305,12 +276,19 @@ func stageDryRun(log Logger, req StageRequest, partRoot, dir, stored string, ext
 	}
 	protected := protectedSet(req, partRoot)
 	own := ownFlavorEntries(entries, req.Arch)
-	room := planPurge(own, protected, 0, free, uint64(extSize))
+	totalSize := kernelSize
+	for _, f := range payload {
+		totalSize += f.Size
+	}
+	room := planPurge(own, protected, 0, free, uint64(totalSize))
 	retention := planPurge(own, protected, req.Preserve, free, targetFreeFromPercent(total, req.MaxPercentUsage))
+	if len(payload) > 0 {
+		log.Info("update: dry-run: would sync boot payload files", "count", len(payload), "bytes", totalSize-kernelSize)
+	}
 	if req.NoRepoint {
-		log.Info("update: dry-run: would stage without re-pointing default", "stored", stored, "bytes", extSize)
+		log.Info("update: dry-run: would stage without re-pointing default", "stored", stored, "bytes", kernelSize)
 	} else {
-		log.Info("update: dry-run: would stage and re-point default", "stored", stored, "bytes", extSize)
+		log.Info("update: dry-run: would stage and re-point default", "stored", stored, "bytes", kernelSize)
 	}
 	if len(room) > 0 {
 		log.Info("update: dry-run: would purge for room", "delete", room)

@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 
 	updatecore "github.com/simplek8s/simplek8s-controller/internal/updatecore"
 )
@@ -102,29 +99,6 @@ func runUpdate(log *slog.Logger, args []string) int {
 		}
 	}
 
-	// Hash gate (PLAN-M6 auto-overwrite): staged bytes matching the
-	// verified .efi hash skip the download entirely.
-	stored := updatecore.StoredKernelName(rel.TS, flavor)
-	stagedPath := filepath.Join(mnt, dir, stored)
-	if st, serr := os.Stat(stagedPath); serr == nil && !st.IsDir() {
-		if rel.EfiHash != "" {
-			raw, rerr := os.ReadFile(stagedPath)
-			if rerr != nil {
-				log.Error("reading staged kernel failed", "err", rerr)
-				return exitOperational
-			}
-			sum := sha256.Sum256(raw)
-			if hex.EncodeToString(sum[:]) == rel.EfiHash {
-				fmt.Printf("staged %s (already current, no download)\n", rel.TS)
-				return ensureBootGoal(log, mnt, dir, flavor, rel.TS, nextKernel)
-			}
-			log.Warn("staged file differs from verified hash; replacing", "ts", rel.TS)
-		} else {
-			fmt.Printf("staged %s (already staged)\n", rel.TS)
-			return ensureBootGoal(log, mnt, dir, flavor, rel.TS, nextKernel)
-		}
-	}
-
 	// Capacity pre-check before any download (D16): statfs must work
 	// and the partition must not be completely full; exact fit is
 	// enforced with purge-to-fit inside staging.
@@ -153,7 +127,6 @@ func runUpdate(log *slog.Logger, args []string) int {
 		MaxPercentUsage: maxUsage,
 		Running:         running,
 		Bootloader:      updatecore.BootloaderAuto,
-		EfiChecksum:     rel.EfiHash,
 		NoRepoint:       !nextKernel,
 		DryRun:          dryRun,
 	}
@@ -173,27 +146,5 @@ func runUpdate(log *slog.Logger, args []string) int {
 	deleted, _ := versionsBeforeAfter(before, after)
 	def := updatecore.GetBootloaderDefault(updatecore.BootloaderAuto, mnt)
 	fmt.Printf("staged %s\ndefault: %s\npurged: %v\n", rel.TS, defDisplay(def), deleted)
-	return exitOK
-}
-
-// ensureBootGoal applies the boot-goal half on the already-mounted
-// session: with nextKernel the default must point at ts (re-point
-// when needed), else it is left untouched.
-func ensureBootGoal(log *slog.Logger, mnt, dir, flavor, ts string, nextKernel bool) int {
-	want := "/" + filepath.Join(dir, updatecore.StoredKernelName(ts, flavor))
-	if !nextKernel {
-		log.Info("leaving bootloader default untouched (--next-kernel=false)")
-		return exitOK
-	}
-	cur := updatecore.GetBootloaderDefault(updatecore.BootloaderAuto, mnt)
-	if cur == want {
-		fmt.Printf("default: %s (unchanged)\n", defDisplay(cur))
-		return exitOK
-	}
-	if err := updatecore.SetBootloaderDefault(updatecore.BootloaderAuto, mnt, want, "/"); err != nil {
-		log.Error("re-pointing bootloader default failed", "err", err)
-		return exitOperational
-	}
-	fmt.Printf("default: %s -> %s\n", defDisplay(cur), defDisplay(want))
 	return exitOK
 }

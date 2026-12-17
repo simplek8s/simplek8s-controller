@@ -557,7 +557,7 @@ func newerLocal(set map[string]bool, goal string) bool {
 // of absence vs transient staging failure).
 func indexHas(res CheckResult, ts, arch string) bool {
 	for file := range res.Sums {
-		if v, fa, ok := updatecore.ParseKernelRelease(file); ok && v == ts && fa == arch {
+		if v, fa, ok := updatecore.ParseImgRelease(file); ok && v == ts && fa == arch {
 			return true
 		}
 	}
@@ -570,7 +570,7 @@ func indexHas(res CheckResult, ts, arch string) bool {
 // protect names extra versions the purge must keep (the goal a supersede
 // is replacing, PLAN.md §3.4 decision 35).
 func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, v string, protect ...string) bool {
-	artifact := updatecore.ArtifactFileName(v, res.Arch)
+	artifact := updatecore.ImageArtifactName(v, res.Arch)
 	checksum, ok := res.Sums[artifact]
 	if !ok {
 		f.log.Warn("update: no verified checksum for version; not staging",

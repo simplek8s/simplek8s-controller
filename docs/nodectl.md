@@ -41,13 +41,18 @@ Build it yourself:
 make build-nodectl  # static amd64+arm64 under build/, TS-stamped
 ```
 
-## Kernel releases: check / update / list / purge / boot
+## Distro releases: check / update / list / purge / boot
 
 All of these auto-detect everything (flavor from staged names →
 device-tree → build arch; boot device enumerate-then-verify; bootloader
 by config presence). `--url` is the release channel (`dev|rolling|stable`
 or full URL, default `https://dl.simplek8s.org/simplek8s/stable`).
-Verified downloads only (GPG-signed index + sha256 per file).
+Verified downloads only (GPG-signed index + sha256 per file). Releases
+are resolved from the compressed boot image `simplek8s.<ts>.<flavor>.img.zst`;
+a version without that image is not available. Staging extracts the
+kernel plus the managed boot payload from the image (x86 microcode and
+`MOK.cer`; rpi firmware/DTB/overlays) and leaves installed
+GRUB/shim/MBR and operator configs untouched.
 `nodectl` and the controller serialize through the shared
 `/run/simplek8s/update.lock` (reads shared, writes exclusive).
 
@@ -58,10 +63,10 @@ nodectl check [--url ...] [--verbose]
 
 nodectl update [<ts>] [--url ...] [--next-kernel=true] \
   [--preserve 3] [--max-percent-usage 75] [--dry-run]
-  # newest release by default. Check + verified download + stage +
-  # retention + re-point the bootloader default (skip with
-  # --next-kernel=false). A staged file matching the index hash skips
-  # the download. --dry-run prints the plan, touches nothing.
+  # newest release by default. Check + verified download of the .img.zst +
+  # kernel/boot-payload extraction + staging + retention + re-point the
+  # bootloader default (skip with --next-kernel=false). --dry-run prints
+  # the plan, touches nothing on the boot partition.
 
 nodectl list
   # staged versions + running + bootloader default (read-only).

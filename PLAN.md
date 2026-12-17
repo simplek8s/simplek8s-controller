@@ -30,8 +30,8 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 > | 1.6 | Shipped (M7: nodectl selfupdate)                                                                                                                                                                                                                                                                                                                                                                                                                       |
 > | 1.7 | Shipped (M8: nodectl install)                                                                                                                                                                                                                                                                                                                                                                                                                          |
 > | 2   | Constraints                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-> | 3   | Design — 3.1 window model · 3.2 config keys · 3.3 cron parser · 3.4 updates rework · 3.5 reboots window gate · 3.6 writer discipline · 3.7 change-triggered reconciliation · 3.8 observability · 3.9 bootloader prune (grub + syslinux legacy) · 3.10 `next-kernel` validation · 3.11 multi-platform build · 3.12 board flavors + device verification (M5) · 3.13 local-node admin CLI (M6) · 3.14 nodectl selfupdate (M7) · 3.15 nodectl install (M8) |
-> | 4   | Decision log (per era; §4.7 latest) — 4.1 M1 · 4.2 M2 · 4.3 M3 · 4.4 M5 · 4.5 M6 · 4.6 M7 · 4.7 M8 (numbers restart per era)                                                                                                                                                                                                                                                                                                                           |
+> | 3   | Design — 3.1 window model · 3.2 config keys · 3.3 cron parser · 3.4 updates rework · 3.5 reboots window gate · 3.6 writer discipline · 3.7 change-triggered reconciliation · 3.8 observability · 3.9 bootloader prune (grub + syslinux legacy) · 3.10 `next-kernel` validation · 3.11 multi-platform build · 3.12 board flavors + device verification (M5) · 3.13 local-node admin CLI (M6) · 3.14 nodectl selfupdate (M7) · 3.15 nodectl install (M8) · 3.16 nodectl wizard (M9) · 3.17 boot payload updates from `.img` (M10) |
+> | 4   | Decision log (per era; §4.9 latest) — 4.1 M1 · 4.2 M2 · 4.3 M3 · 4.4 M5 · 4.5 M6 · 4.6 M7 · 4.7 M8 · 4.8 M9 · 4.9 M10 (numbers restart per era) |
 > | 5   | Behavior changes & migration                                                                                                                                                                                                                                                                                                                                                                                                                           |
 > | 6   | Implementation — 6.1 modules · 6.2 unit test matrix · 6.3 phases                                                                                                                                                                                                                                                                                                                                                                                       |
 > | 7   | E2E — 7.1 conventions · 7.2 reboots · 7.3 updates · 7.4 windows (W1–W17, 17/17 PASS) · 7.5 board flavors (F1–F5, 5/5 PASS) · 7.6 node CLI (C1–C8 PASS) · 7.7 selfupdate (M7, S1–S6 PASS) · 7.8 install (M8, I1–I3/I5–I10 PASS)                                                                                                                                                                                                                         |
@@ -54,6 +54,7 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 | M7  | `nodectl selfupdate` + daily auto-check                         | Shipped 2026-09-21 (S1–S6 PASS live x86-64 + rpi4 + fake channel, 13 decisions, §7.7)                                                                     |
 | M8  | `nodectl install` onto whole-disk devices                       | Shipped 2026-09-24 (I1–I3/I5–I10 PASS live on wk2; I4 full rpi boot pending spare-disk/hw, rpi4 dry-run evidence in §7.8; 13 decisions, GRUB kernel_opts) |
 | M9  | `nodectl wizard` web setup (install + kubeadm, :5443)           | Active plan, not shipped (design §3.16, decisions §4.8, E2E §7.9) |
+| M10 | Boot payload updates from the release `.img` (kernel, microcode, firmware, DTB/overlays, x86 `MOK.cer`) | Active plan, not shipped (design §3.17, decisions §4.9) |
 
 ### 1.2 Shipped baseline
 
@@ -1437,7 +1438,134 @@ hostname validation; disk-listing helpers (boot flagged,
 partition rejected); idle-3 path (worker fixture → exit 3,
 no listen, no issue file).
 
-## 4. Decision log (per era; §4.8 latest)
+### 3.17 Boot payload updates from the release `.img` (M10, active)
+
+The shipped update path stages only the kernel `.efi` artifact
+(`simplek8s.<ts>.<flavor>.efi.zst`) on the boot partition. That leaves
+the rest of the boot payload frozen at install time: x86-64 early
+microcode, rpi4/rpi5 GPU/boot firmware, DTB and overlays, and the x86
+MOK certificate. Buildroot now emits the complete boot payload in the
+release `.img` (including x86 `intel-ucode.img` / `amd-ucode.img` and
+the rpi firmware/DTB/overlays), and the bootloader writer already
+appends the early-microcode `initrd`/`INITRD` entries when the files
+exist. M10 makes the release `.img.zst` the canonical boot-payload
+source for kernel, microcode, firmware/DTB/overlays and `MOK.cer`,
+while leaving installed x86 bootloader binaries/configs (shim/GRUB,
+MBR/`grub-core`) and legacy syslinux untouched.
+
+**Source and release selection.** The updater uses
+`simplek8s.<ts>.<flavor>.img.zst` from the GPG-signed `SHA256SUMS` as
+its only release artifact:
+
+- Check/latest selection, `nodectl check`, `nodectl update` and the
+  controller check resolve releases by `.img.zst` (reusing the
+  `ParseImgRelease` / `FilterImgIndex` grammar already used by
+  `nodectl install`). A version without `.img.zst` in the index is not
+  an available release for the updater.
+- There is no `.efi.zst` fallback and the updater does not download
+  `.efi.zst`. `.efi.zst` may remain a published build artifact for
+  manual/ISO consumers, but it is outside the update contract.
+- Staging downloads only `.img.zst`, verifies its sha256 against the
+  signed index, decodes it to scratch, and extracts the kernel `.efi`
+  plus the managed boot payload from its FAT partition. The `.img` is
+  never written to a disk.
+- MBR/GPT + FAT32 parsing uses the latest public release of
+  `github.com/diskfs/go-diskfs` (same dependency already used by
+  `simplek8s-init`; currently v1.9.6, not pinned to the older version
+  there). It must be validated against the x86-64 MBR `.img` and the
+  rpi `hybrid` partition `.img` generated by buildroot.
+
+**Managed files per flavor (presence-based).** Only files present in
+the release `.img` are synced; an absent file is not an error, is not
+deleted from the boot partition, and does not remove existing files.
+
+- **x86-64**: the kernel `.efi`; `intel-ucode.img` and `amd-ucode.img`
+  when present in the image (the current `stable` lineage may not carry
+  them yet, while `dev` does; a node that already has them keeps them
+  until a new image provides replacements); and `EFI/BOOT/MOK.cer` when
+  present.
+  - `grub/grub.cfg` is **not** copied from the `.img`: it is
+    controller-owned mutable state holding the staged entries, `default`,
+    operator `kernel_opts` and the MOK enroll entry. The existing writer
+    updates it and preserves unrelated lines; new entries reference the
+    early microcode files when present (and syslinux legacy uses one
+    comma-separated `INITRD` line).
+  - **Not updated:** the installed x86 bootloader binaries and static
+    configs — `EFI/BOOT/BOOTX64.EFI` (shim), `EFI/BOOT/grubx64.efi`,
+    `EFI/BOOT/mmx64.efi`, the static redirect configs
+    (`EFI/BOOT/grub.cfg`, `EFI/debian/grub.cfg`, `boot/grub/grub.cfg`),
+    and BIOS raw sectors (`boot.img` in the MBR and `grub-core.img` in
+    the post-MBR gap). Installed x86 nodes keep their bootloader; any
+    bootloader binary/config update requires a separate explicit
+    reinstall/migration path.
+  - **Syslinux legacy nodes:** likewise untouched; only
+    kernel/microcode/firmware are updated. Legacy syslinux stays on
+    syslinux until explicitly reinstalled/migrated.
+- **rpi4 / rpi5**: the kernel `.efi`; `bootcode.bin`;
+  `start4.elf`/`fixup4.dat` when present (rpi4 today); the board DTB
+  (`bcm2711-rpi-4-b.dtb` / `bcm2712-rpi-5-b.dtb`); and every file under
+  `overlays/` present in the image. Operator-added overlay files not in
+  the image are never deleted. `config.txt` keeps its operator lines
+  (only the writer-managed `kernel=` line is rewritten), and
+  `cmdline.txt` / `simplek8s.yaml` are never overwritten from the image.
+
+**Ownership and personalization contract.** The synced payload (kernel,
+microcode, rpi firmware/DTB/overlays, `MOK.cer`) is distro-owned and is
+overwritten from each release `.img` when present; manual operator edits
+to those files are out of contract. Installed x86 bootloader
+binaries/configs are not touched by M10; `grub/grub.cfg` and
+`syslinux.cfg` remain controller-owned. Supported operator knobs remain
+preserved: `kernel_opts` and extra GRUB entries in `grub/grub.cfg`,
+`config.txt` options, `cmdline.txt`, `simplek8s.yaml`, and extra rpi
+overlays.
+
+`MOK.cer` is independent from shim/GRUB: syncing the certificate from
+the `.img` does **not** require replacing shim or GRUB. The installed
+bootloader keeps its already-approved signature chain and keeps booting
+existing older kernels; a release signed with a new MOK ships the new
+`MOK.cer` so the operator can enroll it from disk via MokManager before
+booting the new signed kernel. Enrollment is the intended operator
+action, not a limitation; once enrolled, the old bootloader can verify
+new kernels without any GRUB/shim update.
+
+**Staging and bootloader ordering.** In the existing mounted staging
+session:
+
+1. Download/verify/extract the `.img.zst` to scratch. **Before writing
+   anything to the boot partition**, verify available space for the kernel
+   plus all managed boot payload files (conservatively accounting for
+   fixed-name overwrites). If space is insufficient, apply the existing
+   kernel purge-to-fit (payload and operator files are never purged) and
+   re-check; if still insufficient, fail closed before writing.
+2. Write the kernel `.efi` and the managed boot payload files (microcode,
+   rpi firmware/DTB/overlays, `MOK.cer`) to their fixed locations (no
+   per-release versioning). Existing kernel retention/purge/prune rules
+   remain kernel-only and never touch the fixed payload files.
+3. Update the bootloader default/entry as today (new GRUB entry with
+   early-microcode initrd when files exist; syslinux single `INITRD`;
+   rpi `kernel=` line).
+4. Update `next-kernel`/`controller-next-kernel` exactly as today.
+   The release `<ts>` identifies the whole payload; no new annotation is
+   required. Payload sync must not be skipped solely because the kernel
+   file already exists (idempotency compares/extracts the managed set).
+
+**Atomicity deferred; capacity pre-check in scope.** This plan keeps the
+existing direct-write staging discipline. The mandatory pre-write free
+space check for the kernel plus all managed payload files is part of
+this plan; temp-file + rename + fsync atomicity, backup or rollback of
+fixed-name payload files, and the associated extra FAT space are **not**
+part of this development and can be evaluated as a later hardening
+follow-up.
+
+**Legacy compatibility.** Old nodes without microcode files continue to
+boot without an `initrd`/`INITRD` line; syncing a new `.img.zst` adds
+the files when present. Stable releases without microcode remain valid;
+existing microcode files are left untouched. `nodectl` shares
+`updatecore`, so `nodectl check`/`update` adopt the same image-based
+selection and payload sync; `nodectl install` already writes the full
+`.img.zst` and needs no new mechanism.
+
+## 4. Decision log (per era; §4.9 latest)
 
 Numbers restart per era; unqualified references in this document are
 to the active era (§4.3), e.g. "decision 31" = §4.3 row 31.
@@ -1767,6 +1895,22 @@ configmap.data`, live coredns wire JSON). No nested documents, no
 | 13  | Status + Add-ons deferred                                            | The web documents Status (node resources) and Add-ons (Calico/CSI/MetalLB/Nginx); M9 ships installer + kubeadm only, sections reserved.                                                                                                                                                                                                                                                                                          |
 | 14  | Secrets discipline: TLS-only, masked logs, cookie flags               | Tokens/keys/hashes never in logs (masked) or URLs; session cookie `Secure; HttpOnly; SameSite=Strict` with idle expiry; only `/api/state` + `/api/login` unauthenticated.                                                                                                                                                                                                                                                        |
 
+### 4.9 Boot payload updates era (M10, active)
+
+| #   | Decision                                                                                   | Rationale                                                                                                                                                                                                                                                                                                                                                       |
+| --- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `.img.zst` is the sole update artifact and release-selection key; no `.efi.zst` fallback    | One artifact carries the complete boot payload; a release without `.img.zst` is not an available release. Keeps check/stage/nodectl consistent with `nodectl install` and avoids double kernel downloads.                                                                                                                                                        |
+| 2   | Extract kernel and managed files from the FAT with `go-diskfs` (latest public version)     | Reuse the dependency already proven by `simplek8s-init` for MBR/GPT + FAT32; no custom FAT parser to maintain. Validate the x86 MBR and rpi hybrid images; decode `.img.zst` to scratch only.                                                                                                                                                                    |
+| 3   | Sync kernel + stable-path firmware/microcode/DTB/overlays and x86 `MOK.cer`; leave GRUB/shim/MBR untouched | The `.img` is the distro boot payload; kernel/microcode/firmware/DTB/overlays and the MOK certificate are updated, while installed x86 bootloader binaries/configs stay frozen. `grub/grub.cfg`/`syslinux.cfg` remain controller-owned and are never copied wholesale from the image. |
+| 4   | Presence-based sync for x86 microcode                                                      | `stable` may not carry `intel-ucode.img`/`amd-ucode.img` yet while `dev` does; absence is not an error and does not delete existing files. Legacy nodes keep working with no `initrd`/`INITRD`; the bootloader writers already append the initrd when files exist.                                                                                           |
+| 5   | `MOK.cer` is synced independently of shim/GRUB; enrollment is the intended operator step | The installed bootloader keeps its already-approved signature chain and boots old kernels; the new certificate is on disk so the operator can enroll it via MokManager before booting new MOK-signed kernels. No GRUB/shim update is needed for MOK rotation. |
+| 6   | No versioning for firmware/microcode/DTB/overlays/boot chain; fixed paths only             | KISS; only kernels retain per-version files and retention/prune. rpi overlays copy files present in the image and never delete operator-added extras; `config.txt`/`cmdline.txt`/`simplek8s.yaml` are not copied from the image.                                                                                                                            |
+| 7   | Operator personalization: synced payload files are overwritten; GRUB/shim are not touched | Kernel/microcode/firmware/`MOK.cer` are distro-owned when present; installed x86 bootloader binaries/configs are untouched by M10. Supported knobs (`kernel_opts`, extra GRUB entries, rpi config/cmdline/yaml, extra overlays) are preserved. |
+| 8   | x86 bootloader binaries/configs (shim/GRUB EFI, redirect configs, BIOS MBR/`grub-core`) are not updated by M10 | Keeping installed bootloaders avoids raw MBR writes, UEFI/BIOS version skew and syslinux/GRUB migration hazards. GRUB/shim security updates or a future GRUB/config incompatibility require a separate explicit reinstall/migration path; `grub.cfg` remains controller-managed and compatible with installed bootloaders. |
+| 9   | No temp+rename/fsync atomicity or payload backup/rollback; pre-write capacity check in scope | Current kernel writes are direct copies and the FAT free-space cost of temp copies is not yet established; atomicity is a later hardening follow-up. Before any write, staging verifies free space for the kernel plus all managed payload files (kernel purge-to-fit allowed; fail closed if still insufficient). |
+| 10  | `nodectl` adopts the same behavior through `updatecore`; no separate CLI mechanism          | `check`/`update` share the image-based selection and payload sync; `install` already writes the full `.img.zst`. No new annotations or config keys are introduced.                                                                                                                                                                                              |
+| 11  | Installed bootloaders (including syslinux legacy) remain untouched; only kernel/microcode/firmware update | No shim/GRUB/PreLoader/syslinux binary or config is replaced; legacy nodes keep booting their installed bootloader. Legacy support is removed only after nodes are reinstalled/migrated. |
+
 ## 5. Behavior changes & migration
 
 - **Updates keep working after an M3 rollout** (D6): absent
@@ -2023,6 +2167,26 @@ Phases 1–5 complete 2026-09-11 (W1–W17 17/17 PASS, §7.4); phase 6
 | 4     | Windows E2E campaign on the 3-node test VMs (W1–W17, §7.4) — results recorded in §7.4 as they pass. Prerequisite: phases 1–3c deployed with RBAC propagated.                                                     |
 | 5     | Docs: finalize §7.4 results, redraw §7.3, `TODO.md` (items 1/6/8/9/11 out, 13 reduced), README, `deploy/configmap.yaml` example; the M3 era marked shipped.                                                      |
 | 6     | Multi-platform image build: `make image` via buildx for `linux/amd64,linux/aarch64` + host-arch load, binfmt prerequisite documented (§3.11). No Go code; parallel with phases 1–5 (can run first).              |
+
+### 6.4 Boot payload updates (M10, active)
+
+1. **Image extraction core**: add latest `go-diskfs`, implement read-only
+   `.img.zst` scratch extraction with MBR/GPT + FAT32 support; fixtures
+   for x86 MBR and rpi hybrid images; tests for missing files, directory
+   listing and path safety.
+2. **Selection/staging switch**: move controller + `nodectl` check/release
+   selection from `.efi.zst` to `.img.zst`; download/verify/extract
+   kernel + managed files; update `StageRequest`/dry-run/idempotency;
+   keep kernel retention/prune unchanged; unit tests for `stable`
+   (no microcode) vs `dev`, legacy absence, managed boot-chain files.
+3. **MOK/rpi integration**: sync x86 `MOK.cer` independently while
+   leaving installed shim/GRUB/MBR untouched and keeping `grub.cfg` /
+   `syslinux.cfg` controller-owned; sync rpi firmware/DTB/overlays while
+   preserving operator config; end-to-end staging tests for GRUB,
+   syslinux, rpi and MOK-only updates.
+4. **Validation**: QEMU x86 BIOS/UEFI update with microcode + MOK/GRUB
+   file changes; rpi4/rpi5 live update of kernel + firmware + DTB +
+   overlays; legacy-node and stable-without-microcode cases.
 
 ## 7. E2E
 
@@ -2556,6 +2720,19 @@ by hand — the image still ships su 0755):
 - TODO items 4 (rollback helper), 5 (keyring), 7 (reboot-log
   observability) are untouched by this plan and stay deferred; TODO 2
   (node CLI) is closed by M6 (§3.13, §7.6).
+- **Boot payload atomicity / backup / rollback** (M10 deferred): fixed-name
+  firmware/microcode/boot-chain writes use the existing direct-write
+  staging discipline; temp-file atomic replacement, backup copies and
+  rollback of the boot payload are not part of this plan. The mandatory
+  pre-write capacity check for the kernel plus managed payload is in
+  scope (§3.17).
+- **x86 bootloader binary/config updates** (deferred): shim/GRUB EFI
+  files, redirect configs, BIOS raw `boot.img`/`grub-core.img` and the
+  syslinux-to-GRUB migration are not touched by M10. Installed nodes keep
+  their bootloaders; bootloader security updates or a compatibility break
+  need a separate explicit reinstall/migration path. `MOK.cer` sync is in
+  scope independently of the bootloader binaries.
+- **Third-party tool updates** remain a separate design topic.
 
 ## 9. Risks & safety notes
 
@@ -2617,3 +2794,19 @@ Accepted, documented (KISS — no mechanism added in M3):
 - **`force` voids the guarantee by design.** A forced reboot bypasses
   windows like it bypasses PDB (decision 9) — the window promise covers
   non-forced work only.
+
+- **Installed x86 bootloader binaries are frozen (M10).** Shim/GRUB EFI
+  files, static redirect configs, BIOS MBR/`grub-core` and legacy
+  syslinux files are not updated by M10. New kernels boot with the
+  installed bootloader as long as the controller-managed `grub.cfg` stays
+  compatible; GRUB/shim security updates and any future config/core
+  incompatibility require a separate explicit reinstall/migration path.
+  `MOK.cer` is updated independently, and enrollment in MokManager is the
+  intended operator step for a new signing key.
+- **Fixed-name payload overwrite has a crash/mix window (M10).** Because
+  firmware/microcode/boot-chain files are not versioned and atomic
+  temp+rename is deferred, an interrupted staging can leave a mix of old
+  and new fixed-name files even though the bootloader still points at the
+  old kernel. The existing staging order (payload before bootloader
+  default) bounds the impact; a future hardening pass can add atomic
+  replacement/backups.

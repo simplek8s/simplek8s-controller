@@ -16,7 +16,7 @@ type CheckResult struct {
 	Latest    string            // newest ts for this node's flavor in the verified index
 	Running   string            // ts from nodeInfo.kernelVersion
 	Available bool              // Latest newer than Running
-	Artifact  string            // filename of the latest kernel artifact
+	Artifact  string            // filename of the latest release image (.img.zst)
 	Checksum  string            // sha256 of that artifact (verified index)
 	Sums      map[string]string // the full verified index (filename -> sha256)
 }
@@ -67,8 +67,8 @@ func (f *Feature) Check(ctx context.Context, node *kube.Node, repoURL, flavor st
 	res.Arch = arch
 	res.Sums = sums
 	for file := range sums {
-		ts, fileArch, isKernel := updatecore.ParseKernelRelease(file)
-		if !isKernel || fileArch != arch {
+		ts, fileArch, isImg := updatecore.ParseImgRelease(file)
+		if !isImg || fileArch != arch {
 			continue
 		}
 		if res.Latest == "" || updatecore.NewerTS(ts, res.Latest) {
@@ -79,7 +79,7 @@ func (f *Feature) Check(ctx context.Context, node *kube.Node, repoURL, flavor st
 	res.Running = updatecore.RunningVersion(node.Status.NodeInfo.KernelVersion)
 	if res.Latest != "" {
 		res.Available = res.Running == "" || updatecore.NewerTS(res.Latest, res.Running)
-		res.Artifact = updatecore.ArtifactFileName(res.Latest, arch)
+		res.Artifact = updatecore.ImageArtifactName(res.Latest, arch)
 		res.Checksum = sums[res.Artifact]
 	}
 	return res, nil

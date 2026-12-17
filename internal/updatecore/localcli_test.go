@@ -68,41 +68,43 @@ func TestCheckVerdict(t *testing.T) {
 
 func TestFilterIndexByFlavor(t *testing.T) {
 	sums := map[string]string{
-		"simplek8s.202601010000.x86-64.efi.zst": "aa",
-		"simplek8s.202602020000.x86-64.efi.zst": "bb",
-		"simplek8s.202602020000.x86-64.efi":     "cc",
-		"simplek8s.202603030000.rpi4.efi.zst":   "dd",
-		"simplek8s.202603030000.rpi4.efi":       "ee",
-		"simplek8s.latest.x86-64.efi.zst":       "ff",
-		"simplek8s.202602020000.x86-64.img.zst": "gg",
+		"simplek8s.202601010000.x86-64.img.zst": "aa",
+		"simplek8s.202602020000.x86-64.img.zst": "bb",
+		"simplek8s.202602020000.x86-64.efi.zst": "cc", // not consumed (M10)
+		"simplek8s.202603030000.rpi4.img.zst":   "dd",
+		"simplek8s.latest.x86-64.img.zst":       "ff",
+		"simplek8s.202602020000.x86-64.img":     "gg",
 		"SHA256SUMS.gpg":                        "hh",
 	}
 	r, ok := FilterIndexByFlavor(sums, "x86-64")
 	if !ok {
 		t.Fatal("want match for x86-64")
 	}
-	if r.TS != "202602020000" || r.Artifact != "simplek8s.202602020000.x86-64.efi.zst" || r.Checksum != "bb" {
+	if r.TS != "202602020000" || r.Artifact != "simplek8s.202602020000.x86-64.img.zst" || r.Checksum != "bb" {
 		t.Fatalf("release = %+v", r)
-	}
-	if r.EfiHash != "cc" {
-		t.Fatalf("EfiHash = %q, want cc", r.EfiHash)
 	}
 	if _, ok := FilterIndexByFlavor(sums, "rpi5"); ok {
 		t.Fatal("want no match for rpi5")
 	}
 	r4, ok := FilterIndexByFlavor(sums, "rpi4")
-	if !ok || r4.TS != "202603030000" || r4.EfiHash != "ee" {
+	if !ok || r4.TS != "202603030000" {
 		t.Fatalf("rpi4 release = %+v, %v", r4, ok)
+	}
+	// An .efi.zst-only release is not an available release anymore.
+	if _, ok := FilterIndexByFlavor(map[string]string{
+		"simplek8s.202602020000.x86-64.efi.zst": "cc",
+	}, "x86-64"); ok {
+		t.Fatal("efi.zst-only release must not be available")
 	}
 }
 
 func TestLookupRelease(t *testing.T) {
 	sums := map[string]string{
-		"simplek8s.202601010000.x86-64.efi.zst": "aa",
-		"simplek8s.202601010000.x86-64.efi":     "bb",
+		"simplek8s.202601010000.x86-64.img.zst": "aa",
+		"simplek8s.202601010000.x86-64.efi.zst": "bb",
 	}
 	r, ok := LookupRelease(sums, "202601010000", "x86-64")
-	if !ok || r.Checksum != "aa" || r.EfiHash != "bb" || r.Artifact != "simplek8s.202601010000.x86-64.efi.zst" {
+	if !ok || r.Checksum != "aa" || r.Artifact != "simplek8s.202601010000.x86-64.img.zst" {
 		t.Fatalf("release = %+v, %v", r, ok)
 	}
 	if _, ok := LookupRelease(sums, "199901010000", "x86-64"); ok {
@@ -168,14 +170,16 @@ func TestLoadKeyringBytes(t *testing.T) {
 	}
 }
 
-// cliStageFixture serves one zstd artifact and returns its server,
-// payload and checksums.
-func cliStageFixture(t *testing.T, ts, arch string, payload []byte) (*httptest.Server, string, string, string) {
+// cliStageFixture builds one boot image with the kernel payload and
+// serves its zstd form as the release image artifact.
+func cliStageFixture(t *testing.T, ts, arch string, payload []byte) (*httptest.Server, string, string) {
 	t.Helper()
-	artifact := kernelArtifactName(ts, arch)
-	zst := zstdCompress(t, payload)
+	raw := buildBootImage(t, map[string][]byte{
+		"simplek8s/" + kernelStoredName(ts, arch): payload,
+	})
+	artifact := ImageArtifactName(ts, arch)
+	zst := zstdCompress(t, raw)
 	zsum := sha256.Sum256(zst)
-	psum := sha256.Sum256(payload)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/"+artifact {
 			w.Write(zst)
@@ -184,19 +188,19 @@ func cliStageFixture(t *testing.T, ts, arch string, payload []byte) (*httptest.S
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	return srv, artifact, hex.EncodeToString(zsum[:]), hex.EncodeToString(psum[:])
+	return srv, artifact, hex.EncodeToString(zsum[:])
 }
 
 func TestStageNoRepoint(t *testing.T) {
 	const ts, arch = "202601010000", "x86-64"
 	payload := []byte("kernel-bytes")
-	srv, artifact, zsum, psum := cliStageFixture(t, ts, arch, payload)
+	srv, artifact, zsum := cliStageFixture(t, ts, arch, payload)
 	partRoot := t.TempDir()
 	writeRel(t, partRoot, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n\nLABEL old\n KERNEL old.kernel\n")
 	req := StageRequest{
 		Version: ts, Arch: arch, Checksum: zsum, ArtifactFile: artifact,
 		RepoBase: srv.URL, Preserve: 3, Bootloader: BootloaderSyslinux,
-		EfiChecksum: psum, NoRepoint: true,
+		NoRepoint: true,
 	}
 	if err := StagePartition(context.Background(), srv.Client(), discardLogger{}, req, partRoot, "simplek8s", t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -212,13 +216,13 @@ func TestStageNoRepoint(t *testing.T) {
 func TestStageDryRunWritesNothing(t *testing.T) {
 	const ts, arch = "202601010000", "x86-64"
 	payload := []byte("kernel-bytes")
-	srv, artifact, zsum, psum := cliStageFixture(t, ts, arch, payload)
+	srv, artifact, zsum := cliStageFixture(t, ts, arch, payload)
 	partRoot := t.TempDir()
 	writeRel(t, partRoot, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n\nLABEL old\n KERNEL old.kernel\n")
 	req := StageRequest{
 		Version: ts, Arch: arch, Checksum: zsum, ArtifactFile: artifact,
 		RepoBase: srv.URL, Preserve: 3, Bootloader: BootloaderSyslinux,
-		EfiChecksum: psum, DryRun: true,
+		DryRun: true,
 	}
 	if err := StagePartition(context.Background(), srv.Client(), discardLogger{}, req, partRoot, "simplek8s", t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -228,63 +232,6 @@ func TestStageDryRunWritesNothing(t *testing.T) {
 	}
 	if def := GetBootloaderDefault(BootloaderSyslinux, partRoot); def != "old.kernel" {
 		t.Fatalf("dry-run moved default to %q", def)
-	}
-}
-
-func TestStageHashGateSkipsWithoutNetwork(t *testing.T) {
-	const ts, arch = "202601010000", "x86-64"
-	payload := []byte("kernel-bytes")
-	psum := sha256.Sum256(payload)
-	partRoot := t.TempDir()
-	writeRel(t, partRoot, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n\nLABEL old\n KERNEL old.kernel\n")
-	writeRel(t, partRoot, "simplek8s/"+kernelStoredName(ts, arch), string(payload))
-	// Unreachable repo: identical staged bytes must skip before dialing.
-	req := StageRequest{
-		Version: ts, Arch: arch, Checksum: "00", ArtifactFile: kernelArtifactName(ts, arch),
-		RepoBase: "http://127.0.0.1:1", Preserve: 3, Bootloader: BootloaderSyslinux,
-		EfiChecksum: hex.EncodeToString(psum[:]),
-	}
-	if err := StagePartition(context.Background(), nil, discardLogger{}, req, partRoot, "simplek8s", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestStageHashGateReplacesDiffering(t *testing.T) {
-	const ts, arch = "202601010000", "x86-64"
-	payload := []byte("kernel-bytes")
-	srv, artifact, zsum, psum := cliStageFixture(t, ts, arch, payload)
-	partRoot := t.TempDir()
-	writeRel(t, partRoot, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n\nLABEL old\n KERNEL old.kernel\n")
-	writeRel(t, partRoot, "simplek8s/"+kernelStoredName(ts, arch), "stale-corrupt-bytes")
-	req := StageRequest{
-		Version: ts, Arch: arch, Checksum: zsum, ArtifactFile: artifact,
-		RepoBase: srv.URL, Preserve: 3, Bootloader: BootloaderSyslinux,
-		EfiChecksum: psum,
-	}
-	if err := StagePartition(context.Background(), srv.Client(), discardLogger{}, req, partRoot, "simplek8s", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(filepath.Join(partRoot, "simplek8s", kernelStoredName(ts, arch))); string(got) != string(payload) {
-		t.Fatalf("staged content = %q, want replaced", got)
-	}
-}
-
-func TestStageDecompressionMismatchFails(t *testing.T) {
-	const ts, arch = "202601010000", "x86-64"
-	payload := []byte("kernel-bytes")
-	srv, artifact, zsum, _ := cliStageFixture(t, ts, arch, payload)
-	partRoot := t.TempDir()
-	writeRel(t, partRoot, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n\nLABEL old\n KERNEL old.kernel\n")
-	req := StageRequest{
-		Version: ts, Arch: arch, Checksum: zsum, ArtifactFile: artifact,
-		RepoBase: srv.URL, Preserve: 3, Bootloader: BootloaderSyslinux,
-		EfiChecksum: "ff" + zsum[2:],
-	}
-	if err := StagePartition(context.Background(), srv.Client(), discardLogger{}, req, partRoot, "simplek8s", t.TempDir()); err == nil {
-		t.Fatal("want error for extracted-vs-index mismatch")
-	}
-	if _, err := os.Stat(filepath.Join(partRoot, "simplek8s")); !os.IsNotExist(err) {
-		t.Fatal("failed stage wrote to the partition")
 	}
 }
 

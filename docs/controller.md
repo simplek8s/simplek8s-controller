@@ -263,6 +263,15 @@ The global repo is `updates.url` (root of `SHA256SUMS` +
 against the signed index (sha256) before it is staged — an untrusted repo
 can never write to the boot partition.
 
+The updater resolves and stages `simplek8s.<ts>.<flavor>.img.zst` only.
+It extracts the kernel plus the managed boot payload from the image
+(x86-64 `intel-ucode.img`/`amd-ucode.img` when present and
+`EFI/BOOT/MOK.cer`; rpi4/rpi5 firmware, DTB and overlays). Installed
+x86 bootloader binaries/configs (shim/GRUB/MBR/`grub-core`), legacy
+syslinux files and operator configs (`grub.cfg`, `config.txt`,
+`cmdline.txt`, `simplek8s.yaml`) are not overwritten by the payload
+sync.
+
 ### The update annotations
 
 | Annotation | Meaning |

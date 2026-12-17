@@ -7,7 +7,7 @@ import (
 // Nodectl-install IMG naming (PLAN.md §3.15, M8 D9): the publisher
 // serves the install images as simplek8s.<ts>.<arch>.img.zst (the
 // bandwidth form — plain `.img` and `latest` aliases exist in the
-// index but are never consumed, same rule as ParseKernelRelease).
+// index but are never consumed, same rule as the updater selection).
 // The ts is exactly 12 digits (YYYYMMDDHHMM, the release stamp):
 // the index carries two Feb-2023 legacy entries with longer
 // numerics that must never win newest-TS selection.

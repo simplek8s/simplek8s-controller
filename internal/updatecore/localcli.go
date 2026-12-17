@@ -9,8 +9,6 @@ package updatecore
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,25 +20,22 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 )
 
-// Release is one kernel release resolved from the verified index.
+// Release is one distro release resolved from the verified index.
 type Release struct {
 	TS       string // release ts
 	Flavor   string // board flavor (x86-64/rpi4/rpi5/legacy arm64)
-	Artifact string // compressed artifact filename (.efi.zst)
+	Artifact string // compressed release image (.img.zst, PLAN.md §3.17)
 	Checksum string // sha256 of the artifact (verified index)
-	EfiHash  string // sha256 of the bare .efi ("" when the index lacks it)
 }
 
-// FilterIndexByFlavor resolves the newest index release for flavor
-// (PLAN-M6 D8): the `check.go` inline loop as a pure helper. Only
-// compressed kernel artifacts match (ParseKernelRelease); the bare
-// `.efi` hash is picked up alongside when the index carries it (the
-// PROD repo publishes both).
+// FilterIndexByFlavor resolves the newest indexed release for flavor
+// (PLAN-M6 D8, M10): only compressed release images (.img.zst) match;
+// an index entry without an image is not an available release.
 func FilterIndexByFlavor(sums map[string]string, flavor string) (Release, bool) {
 	var r Release
 	found := false
 	for file := range sums {
-		ts, fa, ok := ParseKernelRelease(file)
+		ts, fa, ok := ParseImgRelease(file)
 		if !ok || fa != flavor {
 			continue
 		}
@@ -52,27 +47,19 @@ func FilterIndexByFlavor(sums map[string]string, flavor string) (Release, bool) 
 	if !found {
 		return Release{}, false
 	}
-	r.EfiHash = sums[kernelStoredName(r.TS, flavor)]
 	return r, true
 }
 
 // LookupRelease resolves one explicit ts for flavor from the verified
-// index. Absent artifact (or absent checksum) reports ok=false —
-// there is nothing verifiable to stage (controller path-2 parity,
-// PLAN.md §3.10).
+// index. Absent image (or absent checksum) reports ok=false — there is
+// nothing verifiable to stage (PLAN.md §3.10 path 2).
 func LookupRelease(sums map[string]string, ts, flavor string) (Release, bool) {
-	artifact := kernelArtifactName(ts, flavor)
+	artifact := ImageArtifactName(ts, flavor)
 	checksum, ok := sums[artifact]
 	if !ok || checksum == "" {
 		return Release{}, false
 	}
-	return Release{
-		TS:       ts,
-		Flavor:   flavor,
-		Artifact: artifact,
-		Checksum: checksum,
-		EfiHash:  sums[kernelStoredName(ts, flavor)],
-	}, true
+	return Release{TS: ts, Flavor: flavor, Artifact: artifact, Checksum: checksum}, true
 }
 
 // CheckVerdict renders the operator verdict for a check: the newest
@@ -327,14 +314,4 @@ func FetchVerifiedIndex(ctx context.Context, c *http.Client, log Logger, baseURL
 		return nil, fmt.Errorf("%w: %w", ErrIndexRejected, err)
 	}
 	return sums, nil
-}
-
-// sha256File returns the hex sha256 of a file's bytes.
-func sha256File(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
 }

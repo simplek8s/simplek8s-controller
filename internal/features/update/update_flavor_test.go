@@ -12,7 +12,7 @@ func TestLegacyArm64LineageUpdates(t *testing.T) {
 		[]string{"202501010000"})
 	h.store.setFlavor("202501010000", "arm64")
 	h.repo.set(t, map[string][]byte{
-		"simplek8s.202502020000.arm64.efi.zst": []byte("arm-kernel"),
+		"simplek8s.202502020000.arm64.img.zst": []byte("arm-kernel"),
 	})
 	h.tick()
 	if got := h.store.stagedVersions(); len(got) != 1 || got[0] != "202502020000" {
@@ -70,8 +70,8 @@ func TestMixedPartitionKeepsFirstFlavor(t *testing.T) {
 	h.store.setFlavor("202501010000", "rpi4")
 	h.store.setFlavor("202601010000", "x86-64")
 	h.repo.set(t, map[string][]byte{
-		"simplek8s.202502020000.rpi4.efi.zst":   []byte("rpi4-kernel"),
-		"simplek8s.202503030000.x86-64.efi.zst": []byte("x86-kernel"),
+		"simplek8s.202502020000.rpi4.img.zst":   []byte("rpi4-kernel"),
+		"simplek8s.202503030000.x86-64.img.zst": []byte("x86-kernel"),
 	})
 	h.tick()
 	// fake Kernels() preserves insertion order: rpi4 first → flavor rpi4.
