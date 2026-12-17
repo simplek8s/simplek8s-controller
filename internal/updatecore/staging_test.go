@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,6 +113,8 @@ func TestStagePartitionEndToEnd(t *testing.T) {
 
 	partRoot := t.TempDir()
 	writeRel(t, partRoot, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n")
+	writeRel(t, partRoot, "intel-ucode.img", "intel")
+	writeRel(t, partRoot, "amd-ucode.img", "amd")
 	dir := "simplek8s"
 	workDir := t.TempDir()
 
@@ -141,6 +144,18 @@ func TestStagePartitionEndToEnd(t *testing.T) {
 	wantKernel := "/" + filepath.Join(dir, kernelStoredName(ts, arch))
 	if def := GetBootloaderDefault(BootloaderSyslinux, partRoot); def != wantKernel {
 		t.Fatalf("bootloader default = %q, want %q", def, wantKernel)
+	}
+	cfg := readRel(t, partRoot, syslinuxConfigRel)
+	if !strings.Contains(cfg, " INITRD /intel-ucode.img,/amd-ucode.img\n") {
+		t.Fatalf("new syslinux entry missing combined INITRD line:\n%s", cfg)
+	}
+	if n := strings.Count(cfg, "INITRD"); n != 1 {
+		t.Fatalf("INITRD line count = %d, want 1:\n%s", n, cfg)
+	}
+	for _, f := range []string{"intel-ucode.img", "amd-ucode.img"} {
+		if !fileExists(filepath.Join(partRoot, f)) {
+			t.Fatalf("microcode file %s missing after staging", f)
+		}
 	}
 
 	// Scratch files are cleaned up.
@@ -178,6 +193,8 @@ func TestStagePartitionGrubEndToEnd(t *testing.T) {
 
 	partRoot := t.TempDir()
 	writeRel(t, partRoot, grubConfigRel, "set default=old\nset timeout=5\n")
+	writeRel(t, partRoot, "intel-ucode.img", "intel")
+	writeRel(t, partRoot, "amd-ucode.img", "amd")
 	dir := "simplek8s"
 	workDir := t.TempDir()
 
@@ -207,6 +224,15 @@ func TestStagePartitionGrubEndToEnd(t *testing.T) {
 	wantKernel := "/" + filepath.Join(dir, kernelStoredName(ts, arch))
 	if def := GetBootloaderDefault(BootloaderGrub, partRoot); def != wantKernel {
 		t.Fatalf("bootloader default = %q, want %q", def, wantKernel)
+	}
+	cfg := readRel(t, partRoot, grubConfigRel)
+	if !strings.Contains(cfg, "\tinitrd /intel-ucode.img /amd-ucode.img\n") {
+		t.Fatalf("new grub entry missing initrd line:\n%s", cfg)
+	}
+	for _, f := range []string{"intel-ucode.img", "amd-ucode.img"} {
+		if !fileExists(filepath.Join(partRoot, f)) {
+			t.Fatalf("microcode file %s missing after staging", f)
+		}
 	}
 }
 

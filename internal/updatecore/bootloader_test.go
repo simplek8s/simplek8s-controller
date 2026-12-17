@@ -100,6 +100,49 @@ func TestSyslinuxSetDefaultAddsMissingLabel(t *testing.T) {
 	}
 }
 
+func TestSyslinuxNewLabelSingleInitrdLine(t *testing.T) {
+	cases := []struct {
+		name  string
+		intel bool
+		amd   bool
+		want  string
+	}{
+		{"both", true, true, " INITRD /intel-ucode.img,/amd-ucode.img\n"},
+		{"intel only", true, false, " INITRD /intel-ucode.img\n"},
+		{"amd only", false, true, " INITRD /amd-ucode.img\n"},
+		{"none", false, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRel(t, root, syslinuxConfigRel, "TIMEOUT 20\nDEFAULT old\n")
+			if tc.intel {
+				writeRel(t, root, "intel-ucode.img", "intel")
+			}
+			if tc.amd {
+				writeRel(t, root, "amd-ucode.img", "amd")
+			}
+			newKernel := "/simplek8s/simplek8s.202601010000.x86-64.efi"
+			if err := SetBootloaderDefault(BootloaderSyslinux, root, newKernel, "/"); err != nil {
+				t.Fatal(err)
+			}
+			got := readRel(t, root, syslinuxConfigRel)
+			if tc.want == "" {
+				if strings.Contains(got, "INITRD") {
+					t.Fatalf("unexpected INITRD line:\n%s", got)
+				}
+				return
+			}
+			if n := strings.Count(got, "INITRD"); n != 1 {
+				t.Fatalf("INITRD line count = %d, want 1:\n%s", n, got)
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("missing %q:\n%s", tc.want, got)
+			}
+		})
+	}
+}
+
 func TestRpiSetAndGetDefault(t *testing.T) {
 	root := t.TempDir()
 	writeRel(t, root, rpiConfigRel, "boot_delay=1\nkernel=old.kernel\n")
@@ -231,10 +274,12 @@ set timeout=5
 
 menuentry "SimpleK8s 202608291203 x86-64" --id simplek8s.202608291203.x86-64 {
 	linux /simplek8s/simplek8s.202608291203.x86-64.efi
+	initrd /intel-ucode.img /amd-ucode.img
 }
 
 menuentry "SimpleK8s 202609061935 x86-64" --id simplek8s.202609061935.x86-64 {
 	linux /simplek8s/simplek8s.202609061935.x86-64.efi
+	initrd /intel-ucode.img /amd-ucode.img
 }
 
 if [ "$grub_platform" = "efi" ]; then
@@ -299,6 +344,60 @@ func TestGrubSetDefaultKeepsExistingEntry(t *testing.T) {
 	}
 	if def := GetBootloaderDefault(BootloaderGrub, root); def != want {
 		t.Fatalf("GetBootloaderDefault = %q, want %q", def, want)
+	}
+}
+
+func TestGrubNewEntryIncludesMicrocode(t *testing.T) {
+	cases := []struct {
+		name  string
+		intel bool
+		amd   bool
+		rel   string
+		want  string
+	}{
+		{"both", true, true, "/", "\tinitrd /intel-ucode.img /amd-ucode.img\n"},
+		{"intel only", true, false, "/", "\tinitrd /intel-ucode.img\n"},
+		{"amd only", false, true, "/", "\tinitrd /amd-ucode.img\n"},
+		{"none", false, false, "/", ""},
+		{"empty relUcode defaults to root", true, true, "", "\tinitrd /intel-ucode.img /amd-ucode.img\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRel(t, root, grubConfigRel, grubSample)
+			if tc.intel {
+				writeRel(t, root, "intel-ucode.img", "intel")
+			}
+			if tc.amd {
+				writeRel(t, root, "amd-ucode.img", "amd")
+			}
+			newKernel := "/simplek8s/simplek8s.202601010000.x86-64.efi"
+			if err := SetBootloaderDefault(BootloaderGrub, root, newKernel, tc.rel); err != nil {
+				t.Fatal(err)
+			}
+			got := readRel(t, root, grubConfigRel)
+			base := kernelBasename(newKernel)
+			marker := "--id " + base
+			idx := strings.Index(got, marker)
+			if idx < 0 {
+				t.Fatalf("new entry missing:\n%s", got)
+			}
+			start := strings.LastIndex(got[:idx], "menuentry")
+			end := strings.Index(got[idx:], "\n}")
+			if start < 0 || end < 0 {
+				t.Fatalf("malformed new entry:\n%s", got)
+			}
+			block := got[start : idx+end+2]
+			if tc.want == "" {
+				if strings.Contains(block, "initrd") {
+					t.Fatalf("unexpected initrd in new entry:\n%s", block)
+				}
+				return
+			}
+			if !strings.Contains(block, tc.want) {
+				t.Fatalf("missing %q in new entry:\n%s", tc.want, block)
+			}
+		})
 	}
 }
 

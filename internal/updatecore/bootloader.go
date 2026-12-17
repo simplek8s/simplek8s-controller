@@ -59,7 +59,7 @@ func DetectBootloader(partRoot string) (BootloaderType, error) {
 func SetBootloaderDefault(bootType BootloaderType, partRoot, relKernelPath, relUcode string) error {
 	switch resolveBootloader(bootType) {
 	case BootloaderGrub:
-		return setGrubDefault(partRoot, relKernelPath)
+		return setGrubDefault(partRoot, relKernelPath, relUcode)
 	case BootloaderSyslinux:
 		return setSyslinuxDefault(partRoot, relKernelPath, relUcode)
 	case BootloaderRpi:
@@ -131,6 +131,23 @@ var (
 	reSysDefault = regexp.MustCompile(`(?i)^DEFAULT `)
 )
 
+// ucodeInitrdPaths returns the early-microcode initrd paths present on
+// the boot partition. Early microcode loading (x86-64) needs the vendor
+// cpio archives loaded before the initramfs; images without them (older
+// nodes / non-x86 flavors) yield nil so no initrd line is emitted.
+func ucodeInitrdPaths(partRoot, relUcode string) []string {
+	if relUcode == "" {
+		relUcode = "/"
+	}
+	var out []string
+	for _, uc := range []string{"intel-ucode.img", "amd-ucode.img"} {
+		if fileExists(filepath.Join(partRoot, relUcode, uc)) {
+			out = append(out, filepath.Join(relUcode, uc))
+		}
+	}
+	return out
+}
+
 func writeNewSyslinuxConfig(fo *os.File, partRoot, cfgPath, relKernelPath, relUcode string) error {
 	kernelName := kernelBasename(relKernelPath)
 	reLabel := regexp.MustCompile(`(?i)^LABEL ` + strings.ReplaceAll(kernelName, `.`, `\.`))
@@ -171,11 +188,12 @@ func writeNewSyslinuxConfig(fo *os.File, partRoot, cfgPath, relKernelPath, relUc
 		if _, err := fo.WriteString(fmt.Sprintf("LABEL %s\n KERNEL %s\n", kernelName, relKernelPath)); err != nil {
 			return err
 		}
-		for _, uc := range []string{"intel-ucode.img", "amd-ucode.img"} {
-			if fileExists(filepath.Join(partRoot, relUcode, uc)) {
-				if _, err := fo.WriteString(fmt.Sprintf(" INITRD %s\n", filepath.Join(relUcode, uc))); err != nil {
-					return err
-				}
+		if ucode := ucodeInitrdPaths(partRoot, relUcode); len(ucode) > 0 {
+			// Syslinux LABEL blocks use a single INITRD directive;
+			// multiple files are comma-separated (a second directive
+			// would override the first).
+			if _, err := fo.WriteString(fmt.Sprintf(" INITRD %s\n", strings.Join(ucode, ","))); err != nil {
+				return err
 			}
 		}
 		if _, err := fo.WriteString("\n"); err != nil {
@@ -246,6 +264,7 @@ func syslinuxKernelForLabel(f *os.File, label string) (string, error) {
 //   set default=simplek8s.<ts>.<arch>
 //   menuentry "SimpleK8s <ts> <arch>" --id simplek8s.<ts>.<arch> {
 //       linux /simplek8s/simplek8s.<ts>.<arch>.efi
+//       initrd /intel-ucode.img /amd-ucode.img
 //   }
 // New entries are inserted before the first menuentry (newest first);
 // the MOK enroll entry stays last. Numeric defaults (the pre-id
@@ -380,7 +399,7 @@ func grubMenuTitle(relKernelPath string) string {
 	return kernelBasename(relKernelPath)
 }
 
-func setGrubDefault(partRoot, relKernelPath string) error {
+func setGrubDefault(partRoot, relKernelPath, relUcode string) error {
 	cfgPath := filepath.Join(partRoot, grubConfigRel)
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -405,9 +424,11 @@ func setGrubDefault(partRoot, relKernelPath string) error {
 		block := []string{
 			fmt.Sprintf(`menuentry "%s" --id %s {`, grubMenuTitle(relKernelPath), id),
 			fmt.Sprintf("\tlinux %s ${kernel_opts}", relKernelPath),
-			"}",
-			"",
 		}
+		if ucode := ucodeInitrdPaths(partRoot, relUcode); len(ucode) > 0 {
+			block = append(block, "\tinitrd "+strings.Join(ucode, " "))
+		}
+		block = append(block, "}", "")
 		// Newest first: insert before the first menuentry, so the
 		// menu reads newest-to-oldest. The MOK conditional is
 		// never inserted before or into — it stays last.
