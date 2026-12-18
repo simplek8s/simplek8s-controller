@@ -406,50 +406,80 @@ func setGrubDefault(partRoot, relKernelPath, relUcode string) error {
 		return err
 	}
 	lines := strings.Split(string(raw), "\n")
-	entries := parseGrubEntries(lines)
 	id := kernelBasename(relKernelPath)
 
-	found := false
+	if !hasGrubEntryID(parseGrubEntries(lines), id) {
+		lines = insertGrubEntry(lines, partRoot, relKernelPath, relUcode, id)
+	}
+	lines, optsPresent := applyGrubDefault(lines, id)
+	if !optsPresent {
+		lines = ensureGrubKernelOpts(lines)
+	}
+
+	out := strings.Join(lines, "\n")
+	fo, err := os.CreateTemp("", "tmp-grub-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		fo.Close()
+		os.Remove(fo.Name())
+	}()
+	if _, err := fo.WriteString(out); err != nil {
+		return err
+	}
+	return copyOver(fo, cfgPath)
+}
+
+// hasGrubEntryID reports whether entries contains one matching id (falling
+// back to the kernel basename when the entry has no --id).
+func hasGrubEntryID(entries []grubEntry, id string) bool {
 	for _, e := range entries {
 		key := e.id
 		if key == "" && e.linux != "" {
 			key = kernelBasename(e.linux)
 		}
 		if key == id {
-			found = true
+			return true
+		}
+	}
+	return false
+}
+
+// insertGrubEntry inserts a new menuentry block newest-first, before the
+// first menuentry (the MOK conditional stays last).
+func insertGrubEntry(lines []string, partRoot, relKernelPath, relUcode, id string) []string {
+	block := []string{
+		fmt.Sprintf(`menuentry "%s" --id %s {`, grubMenuTitle(relKernelPath), id),
+		fmt.Sprintf("\tlinux %s ${kernel_opts}", relKernelPath),
+	}
+	if ucode := ucodeInitrdPaths(partRoot, relUcode); len(ucode) > 0 {
+		block = append(block, "\tinitrd "+strings.Join(ucode, " "))
+	}
+	block = append(block, "}", "")
+	// Newest first: insert before the first menuentry, so the
+	// menu reads newest-to-oldest. The MOK conditional is
+	// never inserted before or into — it stays last.
+	at := len(lines)
+	for i, ln := range lines {
+		if reGrubMenuentr.MatchString(ln) {
+			at = i
 			break
 		}
 	}
-	if !found {
-		block := []string{
-			fmt.Sprintf(`menuentry "%s" --id %s {`, grubMenuTitle(relKernelPath), id),
-			fmt.Sprintf("\tlinux %s ${kernel_opts}", relKernelPath),
-		}
-		if ucode := ucodeInitrdPaths(partRoot, relUcode); len(ucode) > 0 {
-			block = append(block, "\tinitrd "+strings.Join(ucode, " "))
-		}
-		block = append(block, "}", "")
-		// Newest first: insert before the first menuentry, so the
-		// menu reads newest-to-oldest. The MOK conditional is
-		// never inserted before or into — it stays last.
-		at := len(lines)
-		for i, ln := range lines {
-			if reGrubMenuentr.MatchString(ln) {
-				at = i
-				break
-			}
-		}
-		// Keep a blank line between the header and the new block.
-		if at > 0 && strings.TrimSpace(lines[at-1]) != "" {
-			block = append([]string{""}, block...)
-		}
-		lines = append(lines[:at], append(block, lines[at:]...)...)
-		entries = parseGrubEntries(lines)
+	// Keep a blank line between the header and the new block.
+	if at > 0 && strings.TrimSpace(lines[at-1]) != "" {
+		block = append([]string{""}, block...)
 	}
+	return append(lines[:at], append(block, lines[at:]...)...)
+}
 
+// applyGrubDefault rewrites the default line (or inserts it before the first
+// menuentry) and reports whether the kernel_opts declaration is present.
+func applyGrubDefault(lines []string, id string) ([]string, bool) {
 	defLine := fmt.Sprintf("set default=%s", id)
-	done := false
 	optsPresent := false
+	done := false
 	for i, ln := range lines {
 		if reGrubKernelOpts.MatchString(ln) {
 			optsPresent = true
@@ -469,31 +499,18 @@ func setGrubDefault(partRoot, relKernelPath, relUcode string) error {
 		}
 		lines = append(lines[:at], append([]string{defLine}, lines[at:]...)...)
 	}
-	if !optsPresent {
-		// Operator-owned kernel args (PLAN M8 D13): the variable
-		// is declared once, empty (behavior-neutral), and never
-		// rewritten afterwards — new entries reference it.
-		for i, ln := range lines {
-			if reGrubDefault.MatchString(ln) {
-				lines = append(lines[:i], append([]string{`set kernel_opts=""`}, lines[i:]...)...)
-				break
-			}
+	return lines, optsPresent
+}
+
+// ensureGrubKernelOpts declares the operator-owned kernel_opts variable once,
+// empty, before the first default line.
+func ensureGrubKernelOpts(lines []string) []string {
+	for i, ln := range lines {
+		if reGrubDefault.MatchString(ln) {
+			return append(lines[:i], append([]string{`set kernel_opts=""`}, lines[i:]...)...)
 		}
 	}
-
-	out := strings.Join(lines, "\n")
-	fo, err := os.CreateTemp("", "tmp-grub-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		fo.Close()
-		os.Remove(fo.Name())
-	}()
-	if _, err := fo.WriteString(out); err != nil {
-		return err
-	}
-	return copyOver(fo, cfgPath)
+	return lines
 }
 
 // --- rpi --------------------------------------------------------------
@@ -596,12 +613,7 @@ func copyOver(src *os.File, target string) error {
 // touched.
 func pruneSyslinuxEntries(cfg, defLabel, flavor string, fileGone func(kernelBase string) bool) (string, int) {
 	lines := strings.Split(cfg, "\n")
-	starts := []int{} // indexes of LABEL lines
-	for i, ln := range lines {
-		if reSysLabel.MatchString(ln) {
-			starts = append(starts, i)
-		}
-	}
+	starts := sysLabelStarts(lines)
 	drop := make([]bool, len(lines))
 	pruned := 0
 	for b, s := range starts {
@@ -609,25 +621,10 @@ func pruneSyslinuxEntries(cfg, defLabel, flavor string, fileGone func(kernelBase
 		if b+1 < len(starts) {
 			e = starts[b+1]
 		}
-		label := sysLabelName(lines[s])
-		if strings.EqualFold(label, defLabel) {
+		if strings.EqualFold(sysLabelName(lines[s]), defLabel) {
 			continue
 		}
-		kernel := ""
-		for _, ln := range lines[s:e] {
-			if m := reSysKernel.FindStringSubmatch(ln); m != nil {
-				kernel = m[reSysKernel.SubexpIndex("kernel")]
-				break
-			}
-		}
-		if kernel == "" {
-			continue
-		}
-		base := filepath.Base(strings.Trim(kernel, `"`))
-		if _, fa, ok := ParseStoredKernel(base); !ok || fa != flavor {
-			continue // foreign entry (or foreign flavor: never touched)
-		}
-		if !fileGone(base) {
+		if !sysEntryStale(sysBlockKernel(lines[s:e]), flavor, fileGone) {
 			continue
 		}
 		for i := s; i < e; i++ {
@@ -645,6 +642,40 @@ func pruneSyslinuxEntries(cfg, defLabel, flavor string, fileGone func(kernelBase
 		}
 	}
 	return strings.Join(out, "\n"), pruned
+}
+
+// sysLabelStarts returns the indexes of LABEL lines.
+func sysLabelStarts(lines []string) []int {
+	starts := []int{}
+	for i, ln := range lines {
+		if reSysLabel.MatchString(ln) {
+			starts = append(starts, i)
+		}
+	}
+	return starts
+}
+
+// sysBlockKernel returns the first KERNEL line value in a block, or "".
+func sysBlockKernel(block []string) string {
+	for _, ln := range block {
+		if m := reSysKernel.FindStringSubmatch(ln); m != nil {
+			return m[reSysKernel.SubexpIndex("kernel")]
+		}
+	}
+	return ""
+}
+
+// sysEntryStale reports whether a block's kernel reference is one of our
+// flavor's kernels whose file is gone. Foreign/missing references never match.
+func sysEntryStale(kernel, flavor string, fileGone func(string) bool) bool {
+	if kernel == "" {
+		return false
+	}
+	base := filepath.Base(strings.Trim(kernel, `"`))
+	if _, fa, ok := ParseStoredKernel(base); !ok || fa != flavor {
+		return false // foreign entry (or foreign flavor: never touched)
+	}
+	return fileGone(base)
 }
 
 var (

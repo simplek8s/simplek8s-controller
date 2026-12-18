@@ -30,6 +30,24 @@ func (f *Feature) runDrain(ctx context.Context, node *kube.Node, st *nodestate.N
 		return drainFailed, fmt.Sprintf("drain timed out after %s", drainTimeout)
 	}
 
+	toEvict := f.collectEvictable(node, st, allPods)
+	if len(toEvict) == 0 {
+		return drainDone, ""
+	}
+
+	f.evictPods(ctx, toEvict, now, force)
+	if force {
+		if errMsg, failed := f.forceDeletePods(ctx, toEvict); failed {
+			return drainFailed, errMsg
+		}
+	}
+	return drainPending, ""
+}
+
+// collectEvictable selects the evictable pods on node, skipping and
+// reporting managed pods that reappeared on the cordoned node after the
+// drain started (node-bound).
+func (f *Feature) collectEvictable(node *kube.Node, st *nodestate.NodeState, allPods []kube.Pod) []kube.Pod {
 	var toEvict []kube.Pod
 	for i := range allPods {
 		p := &allPods[i]
@@ -55,10 +73,12 @@ func (f *Feature) runDrain(ctx context.Context, node *kube.Node, st *nodestate.N
 		}
 		toEvict = append(toEvict, *p)
 	}
-	if len(toEvict) == 0 {
-		return drainDone, ""
-	}
+	return toEvict
+}
 
+// evictPods attempts eviction of each evictable pod, applying the
+// PDB-denied backoff tracking.
+func (f *Feature) evictPods(ctx context.Context, toEvict []kube.Pod, now time.Time, force bool) {
 	for i := range toEvict {
 		p := &toEvict[i]
 		if p.Metadata.Terminating() {
@@ -89,22 +109,22 @@ func (f *Feature) runDrain(ctx context.Context, node *kube.Node, st *nodestate.N
 		}
 		f.mu.Unlock()
 	}
+}
 
-	if force {
-		// After eviction attempts, DELETE remaining evictable pods
-		// (including unmanaged). Never removes finalizers (3.5).
-		for i := range toEvict {
-			p := &toEvict[i]
-			if p.Metadata.Terminating() {
-				continue
-			}
-			err := f.kube.DeletePod(ctx, p.Metadata.Namespace, p.Metadata.Name)
-			if err != nil && !kube.IsNotFound(err) {
-				return drainFailed, fmt.Sprintf("force-delete of %s/%s failed: %v", p.Metadata.Namespace, p.Metadata.Name, err)
-			}
+// forceDeletePods DELETEs remaining evictable pods (including unmanaged).
+// Never removes finalizers (3.5).
+func (f *Feature) forceDeletePods(ctx context.Context, toEvict []kube.Pod) (errMsg string, failed bool) {
+	for i := range toEvict {
+		p := &toEvict[i]
+		if p.Metadata.Terminating() {
+			continue
+		}
+		err := f.kube.DeletePod(ctx, p.Metadata.Namespace, p.Metadata.Name)
+		if err != nil && !kube.IsNotFound(err) {
+			return fmt.Sprintf("force-delete of %s/%s failed: %v", p.Metadata.Namespace, p.Metadata.Name, err), true
 		}
 	}
-	return drainPending, ""
+	return "", false
 }
 
 // nodeBoundAfter reports whether a managed pod was created on the node

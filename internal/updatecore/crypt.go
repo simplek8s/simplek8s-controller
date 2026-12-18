@@ -31,13 +31,8 @@ const cryptB64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 // CryptSHA512 hashes password with salt into a `$6$salt$hash`
 // shadow-ready string.
 func CryptSHA512(password, salt string) (string, error) {
-	if len(salt) == 0 || len(salt) > 16 {
-		return "", fmt.Errorf("salt must be 1-16 chars")
-	}
-	for _, c := range salt {
-		if !strings.ContainsRune(cryptSaltAlphabet, c) {
-			return "", fmt.Errorf("salt char %q outside ./0-9A-Za-z", c)
-		}
+	if err := validateCryptSalt(salt); err != nil {
+		return "", err
 	}
 	pw := []byte(password)
 	s := []byte(salt)
@@ -47,6 +42,38 @@ func CryptSHA512(password, salt string) (string, error) {
 
 	// Digest A = pw + salt + key_len bytes of B (cycled from its
 	// start) + binary-length mixing (spec steps 1-3, 9-11).
+	aSum := cryptDigestA(pw, s, bSum[:])
+
+	// P sequence: DP = SHA512(pw fed key_len times), stretched to
+	// key_len (spec steps 13-16).
+	pSeq := cryptRepeatHash(pw, len(pw), len(pw))
+
+	// S sequence: DS = SHA512(salt fed 16+A[0] times), stretched
+	// to salt_len (spec steps 17-20; A[0] is the first byte of
+	// the step-12 digest).
+	sSeq := cryptRepeatHash(s, 16+int(aSum[0]), len(s))
+
+	// Stretching rounds (spec step 21).
+	sum := cryptStretch(aSum, pSeq, sSeq)
+
+	return "$6$" + salt + "$" + cryptEncode(sum), nil
+}
+
+// validateCryptSalt enforces the spec salt length (1-16) and charset.
+func validateCryptSalt(salt string) error {
+	if len(salt) == 0 || len(salt) > 16 {
+		return fmt.Errorf("salt must be 1-16 chars")
+	}
+	for _, c := range salt {
+		if !strings.ContainsRune(cryptSaltAlphabet, c) {
+			return fmt.Errorf("salt char %q outside ./0-9A-Za-z", c)
+		}
+	}
+	return nil
+}
+
+// cryptDigestA computes the step-12 digest A from the alternate sum B.
+func cryptDigestA(pw, s, bSum []byte) []byte {
 	a := sha512.New()
 	a.Write(pw)
 	a.Write(s)
@@ -65,37 +92,27 @@ func CryptSHA512(password, salt string) (string, error) {
 			a.Write(pw)
 		}
 	}
-	aSum := a.Sum(nil)
+	return a.Sum(nil)
+}
 
-	// P sequence: DP = SHA512(pw fed key_len times), stretched to
-	// key_len (spec steps 13-16).
-	dp := sha512.New()
-	for i := 0; i < len(pw); i++ {
-		dp.Write(pw)
+// cryptRepeatHash hashes seed rounds times and cycles the digest up to size
+// bytes (the spec P/S sequence construction).
+func cryptRepeatHash(seed []byte, rounds, size int) []byte {
+	h := sha512.New()
+	for i := 0; i < rounds; i++ {
+		h.Write(seed)
 	}
-	dpSum := dp.Sum(nil)
-	pSeq := make([]byte, 0, len(pw))
-	for len(pSeq) < len(pw) {
-		pSeq = append(pSeq, dpSum...)
+	sum := h.Sum(nil)
+	seq := make([]byte, 0, size)
+	for len(seq) < size {
+		seq = append(seq, sum...)
 	}
-	pSeq = pSeq[:len(pw)]
+	return seq[:size]
+}
 
-	// S sequence: DS = SHA512(salt fed 16+A[0] times), stretched
-	// to salt_len (spec steps 17-20; A[0] is the first byte of
-	// the step-12 digest).
-	ds := sha512.New()
-	for i := 0; i < 16+int(aSum[0]); i++ {
-		ds.Write(s)
-	}
-	dsSum := ds.Sum(nil)
-	sSeq := make([]byte, 0, len(s))
-	for len(sSeq) < len(s) {
-		sSeq = append(sSeq, dsSum...)
-	}
-	sSeq = sSeq[:len(s)]
-
-	// Stretching rounds (spec step 21).
-	sum := aSum
+// cryptStretch runs the spec's 5000 stretching rounds over the P/S
+// sequences and digest.
+func cryptStretch(sum, pSeq, sSeq []byte) []byte {
 	for i := 0; i < cryptRounds; i++ {
 		c := sha512.New()
 		if i&1 != 0 {
@@ -116,8 +133,7 @@ func CryptSHA512(password, salt string) (string, error) {
 		}
 		sum = c.Sum(nil)
 	}
-
-	return "$6$" + salt + "$" + cryptEncode(sum), nil
+	return sum
 }
 
 // cryptTriple holds one (#3,#2,#1) index triple of the spec §22e

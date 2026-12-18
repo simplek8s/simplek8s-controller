@@ -82,26 +82,6 @@ func (h *planHarness) node(name, runningKernel string, anns map[string]string) {
 
 func (h *planHarness) ann(name, key string) string { return h.fake.NodeAnnotation(name, key) }
 
-func (h *planHarness) stateOf(name string) nodestate.State {
-	h.t.Helper()
-	md, ok := h.fake.GetNode(name)
-	if !ok {
-		return ""
-	}
-	m, _ := md["metadata"].(map[string]any)
-	anns := map[string]string{}
-	if a, ok := m["annotations"].(map[string]any); ok {
-		for k, v := range a {
-			anns[k] = v.(string)
-		}
-	}
-	st := nodestate.Parse(anns)
-	if st.State == nil || !st.State.Present {
-		return ""
-	}
-	return st.State.State
-}
-
 func (h *planHarness) eventCount(reason string) int {
 	n := 0
 	for _, e := range h.fake.Events() {

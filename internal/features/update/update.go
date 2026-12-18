@@ -39,6 +39,9 @@ type BootStore interface {
 	// (nothing written) when the file is missing. It reports whether
 	// it re-pointed: re-arm rides transitions only (decision 34).
 	EnsureBootGoal(ctx context.Context, version, arch string) (repointed bool, err error)
+	// Deployed reports the image checksum recorded by the last complete
+	// payload sync on the boot partition ("" when unsynced/absent).
+	Deployed(ctx context.Context) (checksum string, err error)
 }
 
 // Config carries the update feature's settings. Feature tuning
@@ -322,7 +325,39 @@ func (f *Feature) maybeStage(ctx context.Context, node *kube.Node, fc config.Con
 	if f.cfg.Store == nil || res.Arch == "" {
 		return false
 	}
+	arch := res.Arch
+	localSet, deployed, ok := f.scanBootState(ctx, arch)
+	if !ok {
+		return false
+	}
+	running := updatecore.RunningVersion(node.Status.NodeInfo.KernelVersion)
+	ui := nodestate.ParseUpdate(node.Metadata.Annotations)
+	synced := func(v string) bool {
+		if !localSet[v] || deployed == "" {
+			return false
+		}
+		sum, ok := res.Sums[updatecore.ImageArtifactName(v, arch)]
+		return ok && sum != "" && deployed == sum
+	}
+
+	dirty, corrected := f.stageAnchoredGoal(ctx, node, fc, res, ui, running, arch, localSet, synced)
+	if corrected {
+		return dirty
+	}
+	if d, done := f.adoptStagedLatest(ctx, node, res, ui, running, arch, synced); done {
+		return dirty || d
+	}
+	return f.stageNewestRelease(ctx, node, fc, res, ui, running, arch, localSet, dirty, synced)
+}
+
+// scanBootState scans the local boot partition, reports the scan-error edge,
+// and returns the own-flavor local kernel set and the deployed marker.
+func (f *Feature) scanBootState(ctx context.Context, arch string) (map[string]bool, string, bool) {
 	local, err := f.cfg.Store.Kernels(ctx)
+	deployed := ""
+	if err == nil {
+		deployed, err = f.cfg.Store.Deployed(ctx)
+	}
 	f.mu.Lock()
 	if err != nil {
 		f.noteScanErrorLocked(f.cfg.NodeName, true, err)
@@ -331,89 +366,95 @@ func (f *Feature) maybeStage(ctx context.Context, node *kube.Node, fc config.Con
 	}
 	f.mu.Unlock()
 	if err != nil {
-		return false
+		return nil, "", false
 	}
 	// Own-flavor files only (PLAN-M5 §3.4): foreign flavors are never
 	// staged, purged around, or treated as present.
 	localSet := make(map[string]bool, len(local))
 	for _, name := range local {
-		if ts, fa, ok := updatecore.ParseStoredKernel(name); ok && fa == res.Arch {
+		if ts, fa, ok := updatecore.ParseStoredKernel(name); ok && fa == arch {
 			localSet[ts] = true
 		}
 	}
-	running := updatecore.RunningVersion(node.Status.NodeInfo.KernelVersion)
-	ui := nodestate.ParseUpdate(node.Metadata.Annotations)
-	arch := res.Arch
-	dirty := false
+	return localSet, deployed, true
+}
 
-	// (1) anchored version missing locally.
-	if ui.NextKernelPresent && ui.NextKernelParseErr == "" &&
-		ui.NextKernel != running && !localSet[ui.NextKernel] {
-		if !indexHas(res, ui.NextKernel, arch) {
-			// Positive knowledge of absence (removed from the
-			// repo, or a ts that never existed): correct to the
-			// safe state instead of staging (§3.10 path 2). The
-			// goal changed: the fresh anchor below is evaluated
-			// on the next cycle.
-			return f.applySafeState(ctx, node.Metadata.Name, ui.NextKernel, running, arch)
-		}
-		// Defensive re-stage (never the anchor value).
-		if f.stageOne(ctx, node, fc, res, ui.NextKernel) && f.rearmIfCompleted(ctx, node.Metadata.Name) {
-			// Staging completed a pre-pinned version (§3.4
-			// decision 14, case 2).
-			dirty = true
-		}
+// stageAnchoredGoal handles an anchored goal whose version is missing locally
+// or present without a matching deployed marker (part of (1) in maybeStage).
+func (f *Feature) stageAnchoredGoal(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, running, arch string, localSet map[string]bool, synced func(string) bool) (dirty, corrected bool) {
+	if !ui.NextKernelPresent || ui.NextKernelParseErr != "" || ui.NextKernel == running {
+		return false, false
 	}
-	// (1b) adopt a verified, already-local newest on a quiescent
-	// node. Pre-fix staging past a held goal leaves the file without
-	// the anchor; the occurrence after the reboot adopts it,
-	// mirroring a fresh stage minus the download (verified index +
-	// present file + quiescent anchor, same preconditions).
-	if !heldGoal(ui, running) && ui.NextKernelPresent && ui.NextKernelParseErr == "" &&
+	goal := ui.NextKernel
+	need := false
+	if !localSet[goal] {
+		if !indexHas(res, goal, arch) {
+			// Positive knowledge of absence (removed from the repo, or a ts
+			// that never existed): correct to the safe state instead of
+			// staging (§3.10 path 2).
+			return f.applySafeState(ctx, node.Metadata.Name, goal, running, arch), true
+		}
+		need = true
+	} else if !synced(goal) && !nodestate.GoalIsPinned(ui) && indexHas(res, goal, arch) {
+		need = true
+	}
+	if need && f.stageOne(ctx, node, fc, res, goal) && f.rearmIfCompleted(ctx, node.Metadata.Name) {
+		// Staging completed a pre-pinned version (§3.4 decision 14, case 2).
+		dirty = true
+	}
+	return dirty, false
+}
+
+func canAdoptStagedLatest(ui *nodestate.UpdateInfo, res CheckResult, running string, synced func(string) bool) bool {
+	return !heldGoal(ui, running) && ui.NextKernelPresent && ui.NextKernelParseErr == "" &&
 		res.Available && res.Latest != "" && res.Latest != running &&
-		ui.NextKernel != res.Latest && localSet[res.Latest] && indexHas(res, res.Latest, arch) {
-		if f.anchor(ctx, node, res.Latest, running) {
-			f.log.Info("update: adopted already-staged release", "version", res.Latest)
-			dirty = true
-			if _, err := f.cfg.Store.EnsureBootGoal(ctx, res.Latest, arch); err != nil &&
-				!errors.Is(err, updatecore.ErrGoalAbsent) {
-				f.log.Warn("update: bootloader re-point after adopt failed; retrying next cycle", "version", res.Latest, "err", err)
-			}
-			f.rearmIfCompleted(ctx, node.Metadata.Name)
-			return dirty
-		}
-		if !nodestate.GoalIsPinned(ui) {
-			return dirty
-		}
-		// Pinned (the anchor refused): fall through so the freeze is
-		// logged at (2) instead of staying silent.
+		ui.NextKernel != res.Latest && synced(res.Latest)
+}
+
+// adoptStagedLatest implements (1b) in maybeStage: adopt a verified,
+// already-local newest on a quiescent node.
+func (f *Feature) adoptStagedLatest(ctx context.Context, node *kube.Node, res CheckResult, ui *nodestate.UpdateInfo, running, arch string, synced func(string) bool) (dirty, done bool) {
+	if !canAdoptStagedLatest(ui, res, running, synced) {
+		return false, false
 	}
-	// (2) newest available release.
-	if res.Available && res.Latest != "" && res.Latest != running &&
-		ui.NextKernel != res.Latest {
-		if heldGoal(ui, running) {
-			return f.stageHeldGoal(ctx, node, fc, res, ui, arch, localSet)
+	if f.anchor(ctx, node, res.Latest, running) {
+		f.log.Info("update: adopted already-staged release", "version", res.Latest)
+		dirty = true
+		if _, err := f.cfg.Store.EnsureBootGoal(ctx, res.Latest, arch); err != nil &&
+			!errors.Is(err, updatecore.ErrGoalAbsent) {
+			f.log.Warn("update: bootloader re-point after adopt failed; retrying next cycle", "version", res.Latest, "err", err)
 		}
-		if nodestate.GoalIsPinned(ui) {
-			// A pinned goal freezes automatic staging, the quiescent
-			// anchor included (PLAN.md §3.4, decision 35): no
-			// download, no re-point, no annotation write. The operator
-			// releases it by deleting next-kernel or setting it equal
-			// to the marker.
-			f.logDeferred(res.Latest, ui.NextKernel, "pinned")
-			return dirty
-		}
-		if !localSet[res.Latest] && f.stageOne(ctx, node, fc, res, res.Latest) {
-			if f.anchor(ctx, node, res.Latest, running) {
-				// A fresh-stage anchor changes the goal to a
-				// well-formed present version: re-arm per the
-				// normal rule (§3.4 decision 14, case 1).
-				dirty = true
-				f.rearmIfCompleted(ctx, node.Metadata.Name)
-			} else if ui.NextKernel == res.Latest && f.rearmIfCompleted(ctx, node.Metadata.Name) {
-				// Staging completed a pre-pinned version.
-				dirty = true
-			}
+		f.rearmIfCompleted(ctx, node.Metadata.Name)
+		return dirty, true
+	}
+	if !nodestate.GoalIsPinned(ui) {
+		return dirty, true
+	}
+	return dirty, false
+}
+
+// stageNewestRelease implements (2) in maybeStage: stage the newest available
+// release and, on success, anchor next-kernel := V.
+func (f *Feature) stageNewestRelease(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, running, arch string, localSet map[string]bool, dirty bool, synced func(string) bool) bool {
+	if !res.Available || res.Latest == "" || res.Latest == running || ui.NextKernel == res.Latest {
+		return dirty
+	}
+	if heldGoal(ui, running) {
+		return f.stageHeldGoal(ctx, node, fc, res, ui, arch, localSet, synced)
+	}
+	if nodestate.GoalIsPinned(ui) {
+		f.logDeferred(res.Latest, ui.NextKernel, "pinned")
+		return dirty
+	}
+	if !synced(res.Latest) && f.stageOne(ctx, node, fc, res, res.Latest) {
+		if f.anchor(ctx, node, res.Latest, running) {
+			// A fresh-stage anchor changes the goal to a well-formed present
+			// version: re-arm per the normal rule (§3.4 decision 14, case 1).
+			dirty = true
+			f.rearmIfCompleted(ctx, node.Metadata.Name)
+		} else if ui.NextKernel == res.Latest && f.rearmIfCompleted(ctx, node.Metadata.Name) {
+			// Staging completed a pre-pinned version.
+			dirty = true
 		}
 	}
 	return dirty
@@ -426,8 +467,8 @@ func (f *Feature) maybeStage(ctx context.Context, node *kube.Node, fc config.Con
 // whose reboot is in flight/resting, keeps ownership and is logged
 // rate-limited. When a newer file is already local (the aftermath of a
 // staging past the goal), DEFAULT is converged back to it (§3.7).
-func (f *Feature) stageHeldGoal(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, arch string, localSet map[string]bool) bool {
-	if f.supersede(ctx, node, fc, res, ui, arch, localSet) {
+func (f *Feature) stageHeldGoal(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, arch string, localSet map[string]bool, synced func(string) bool) bool {
+	if f.supersede(ctx, node, fc, res, ui, arch, synced) {
 		return true
 	}
 	if updatecore.NewerTS(res.Latest, ui.NextKernel) {
@@ -465,7 +506,7 @@ func heldGoal(ui *nodestate.UpdateInfo, running string) bool {
 // short circuit precedes the re-point), and only then one conditional
 // RMW on both keys. It reports whether the goal moved; a declined
 // supersede is logged rate-limited (logDeferred) with the reason.
-func (f *Feature) supersede(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, arch string, localSet map[string]bool) bool {
+func (f *Feature) supersede(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, ui *nodestate.UpdateInfo, arch string, synced func(string) bool) bool {
 	goal := ui.NextKernel
 	if !updatecore.NewerTS(res.Latest, goal) {
 		// A lagging repository (e.g. updates.url switched to stable)
@@ -478,7 +519,7 @@ func (f *Feature) supersede(ctx context.Context, node *kube.Node, fc config.Conf
 		f.logDeferred(res.Latest, goal, reason)
 		return false
 	}
-	if !localSet[res.Latest] && !f.stageOne(ctx, node, fc, res, res.Latest, goal) {
+	if !synced(res.Latest) && !f.stageOne(ctx, node, fc, res, res.Latest, goal) {
 		// stageOne already logged and evented the failure.
 		return false
 	}

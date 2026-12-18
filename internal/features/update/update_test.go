@@ -25,11 +25,12 @@ func (c *clock) Now() time.Time          { return c.t }
 func (c *clock) Advance(d time.Duration) { c.t = c.t.Add(d) }
 
 type fakeStore struct {
-	mu      sync.Mutex
-	vers    []string
-	staged  []updatecore.StageRequest
-	err     error
-	flavors map[string]string
+	mu       sync.Mutex
+	vers     []string
+	staged   []updatecore.StageRequest
+	err      error
+	flavors  map[string]string
+	deployed string // checksum recorded by the deployed marker
 	// defGoal records the last EnsureBootGoal target (the fake's
 	// DEFAULT). Stage moves it like the real staging path (which
 	// re-points the bootloader default at the staged version unless
@@ -48,18 +49,36 @@ func (s *fakeStore) Stage(ctx context.Context, req updatecore.StageRequest) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.staged = append(s.staged, req)
-	if s.err == nil {
-		for _, v := range s.vers {
-			if v == req.Version {
-				return nil
-			}
-		}
-		s.vers = append(s.vers, req.Version)
-		if !req.NoRepoint {
-			s.defGoal = req.Version
+	if s.err != nil {
+		return s.err
+	}
+	found := false
+	for _, v := range s.vers {
+		if v == req.Version {
+			found = true
+			break
 		}
 	}
-	return s.err
+	if !found {
+		s.vers = append(s.vers, req.Version)
+	}
+	s.deployed = req.Checksum
+	if !req.NoRepoint {
+		s.defGoal = req.Version
+	}
+	return nil
+}
+
+func (s *fakeStore) Deployed(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deployed, nil
+}
+
+func (s *fakeStore) setDeployed(checksum string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deployed = checksum
 }
 
 func (s *fakeStore) setFlavor(ts, flavor string) {
@@ -101,6 +120,7 @@ type countingRepo struct {
 	index     []byte
 	sig       []byte
 	indexHits int
+	files     map[string][]byte
 }
 
 func newCountingRepo(t *testing.T, key *testKey) *countingRepo {
@@ -125,6 +145,19 @@ func newCountingRepo(t *testing.T, key *testKey) *countingRepo {
 
 func (r *countingRepo) URL() string { return r.srv.URL }
 
+// checksum returns the index checksum for the .img.zst of ts/flavor.
+func (r *countingRepo) checksum(t *testing.T, ts, flavor string) string {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := "simplek8s." + ts + "." + flavor + ".img.zst"
+	b, ok := r.files[name]
+	if !ok {
+		t.Fatalf("no %s in repo index", name)
+	}
+	return releaseChecksum(b)
+}
+
 // set replaces the served index, re-signing it with the repo key.
 func (r *countingRepo) set(t *testing.T, files map[string][]byte) {
 	t.Helper()
@@ -141,6 +174,7 @@ func (r *countingRepo) set(t *testing.T, files map[string][]byte) {
 	defer r.mu.Unlock()
 	r.index = index.Bytes()
 	r.sig = r.key.sign(t, r.index, true)
+	r.files = files
 }
 
 func (r *countingRepo) hits() int {
@@ -231,6 +265,12 @@ func (h *updateHarness) tick() { h.eng.Cycle(context.Background()) }
 
 func (h *updateHarness) nextKernel() string {
 	return h.fake.NodeAnnotation("w1", "simplek8s.org/next-kernel")
+}
+
+// markDeployed marks ts/flavor as fully staged (deployed marker matches
+// the current repo index checksum).
+func (h *updateHarness) markDeployed(ts, flavor string) {
+	h.store.setDeployed(h.repo.checksum(h.t, ts, flavor))
 }
 
 func (h *updateHarness) rebootEligible() string {
@@ -484,9 +524,54 @@ func TestStagingSkippedWhenVersionAlreadyLocal(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",
 		map[string]string{"simplek8s.org/next-kernel": "202608291203"},
 		[]string{"202601010000", "202608291203"})
+	h.markDeployed("202608291203", "x86-64")
 	h.tick()
 	if got := h.store.stagedVersions(); len(got) != 0 {
 		t.Fatalf("staged = %v, want none (already local)", got)
+	}
+	if got := h.nextKernel(); got != "202608291203" {
+		t.Fatalf("next-kernel = %q, want unchanged", got)
+	}
+}
+
+// TestLegacyKernelWithoutDeployedMarkerResyncs: a kernel file left by
+// the old .efi-only scheme (no deployed marker) does not count as fully
+// staged; the .img.zst payload is synced before anchoring.
+func TestLegacyKernelWithoutDeployedMarkerResyncs(t *testing.T) {
+	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",
+		map[string]string{"simplek8s.org/next-kernel": "202601010000"},
+		[]string{"202601010000", "202608291203"})
+	h.tick()
+	if got := h.store.stagedVersions(); len(got) != 1 || got[0] != "202608291203" {
+		t.Fatalf("staged = %v, want [202608291203]", got)
+	}
+	if got := h.nextKernel(); got != "202608291203" {
+		t.Fatalf("next-kernel = %q, want anchored 202608291203", got)
+	}
+}
+
+// TestMismatchedDeployedMarkerResyncs: a marker naming another image
+// checksum is not a match either.
+func TestMismatchedDeployedMarkerResyncs(t *testing.T) {
+	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",
+		map[string]string{"simplek8s.org/next-kernel": "202601010000"},
+		[]string{"202601010000", "202608291203"})
+	h.store.setDeployed("stale-checksum")
+	h.tick()
+	if got := h.store.stagedVersions(); len(got) != 1 || got[0] != "202608291203" {
+		t.Fatalf("staged = %v, want [202608291203]", got)
+	}
+}
+
+// TestAnchoredKernelWithoutDeployedMarkerResyncs: an anchored goal whose
+// kernel exists but was never fully synced is re-staged in place.
+func TestAnchoredKernelWithoutDeployedMarkerResyncs(t *testing.T) {
+	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",
+		map[string]string{"simplek8s.org/next-kernel": "202608291203"},
+		[]string{"202601010000", "202608291203"})
+	h.tick()
+	if got := h.store.stagedVersions(); len(got) != 1 || got[0] != "202608291203" {
+		t.Fatalf("staged = %v, want [202608291203]", got)
 	}
 	if got := h.nextKernel(); got != "202608291203" {
 		t.Fatalf("next-kernel = %q, want unchanged", got)
@@ -501,6 +586,7 @@ func TestHeldGoalDefersNewestStage(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202501010000 (amd64)",
 		map[string]string{"simplek8s.org/next-kernel": "202601010000"},
 		[]string{"202501010000", "202601010000"})
+	h.markDeployed("202601010000", "x86-64")
 	h.store.defGoal = "202601010000"
 	h.tick()
 	if got := h.store.stagedVersions(); len(got) != 0 {
@@ -554,6 +640,7 @@ func TestQuiescentAdoptsAlreadyStagedNewest(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",
 		map[string]string{"simplek8s.org/next-kernel": "202601010000"},
 		[]string{"202601010000", "202608291203"})
+	h.markDeployed("202608291203", "x86-64")
 	h.store.defGoal = "202601010000"
 	h.tick()
 	if got := h.store.stagedVersions(); len(got) != 0 {

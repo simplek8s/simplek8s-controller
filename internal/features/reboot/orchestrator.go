@@ -22,18 +22,8 @@ type view struct {
 
 // runOrchestrator is the leader-only cycle (PLAN 3.4/3.5).
 func (f *Feature) runOrchestrator(ctx context.Context) {
-	nodes, err := f.kube.ListNodes(ctx)
-	if err != nil {
-		return // engine already rate-limits the unreachable log
-	}
-	pods, err := f.kube.ListPods(ctx)
-	if err != nil {
-		f.log.Warn("pod list failed", "err", err)
-		return
-	}
-	pdbs, err := f.kube.ListPDBs(ctx)
-	if err != nil {
-		f.log.Warn("pdb list failed", "err", err)
+	nodes, pods, pdbs, ok := f.loadCycleInputs(ctx)
+	if !ok {
 		return
 	}
 	now := f.cfg.Now()
@@ -50,43 +40,78 @@ func (f *Feature) runOrchestrator(ctx context.Context) {
 
 	// Phase 2: admission (queue), from a fresh node list: phase 1 may
 	// have transitioned nodes (freed a slot, recorded a failure).
+	f.runAdmission(ctx, pdbs, pods, now, fc)
+}
+
+func (f *Feature) loadCycleInputs(ctx context.Context) (nodes []kube.Node, pods []kube.Pod, pdbs []kube.PodDisruptionBudget, ok bool) {
+	nodes, err := f.kube.ListNodes(ctx)
+	if err != nil {
+		return nil, nil, nil, false // engine already rate-limits the unreachable log
+	}
+	pods, err = f.kube.ListPods(ctx)
+	if err != nil {
+		f.log.Warn("pod list failed", "err", err)
+		return nil, nil, nil, false
+	}
+	pdbs, err = f.kube.ListPDBs(ctx)
+	if err != nil {
+		f.log.Warn("pdb list failed", "err", err)
+		return nil, nil, nil, false
+	}
+	return nodes, pods, pdbs, true
+}
+
+func (f *Feature) runAdmission(ctx context.Context, pdbs []kube.PodDisruptionBudget, pods []kube.Pod, now time.Time, fc config.Config) {
 	freshNodes, err := f.kube.ListNodes(ctx)
 	if err != nil {
 		return
 	}
 	inFlight, cpInFlight, anyFailed, queuedNotReady := admissionCounts(buildViews(freshNodes))
-	if fc.OnRebootFailure == "pause" && anyFailed {
-		f.noteEvent("queue-paused", "", "QueuePaused",
-			"reboot queue paused: a node is in failed state; clear it with DELETE /reboots/<node> to resume", true, true)
-		return
-	}
-	if queuedNotReady {
-		f.noteEvent("queue-held", "", "QueueHeldNotReady",
-			"reboot queue held: a requested (queued) node is NotReady", true, true)
+	if f.admissionHeld(anyFailed, queuedNotReady, fc) {
 		return
 	}
 	if inFlight >= fc.MaxConcurrentReboots || cpInFlight >= 1 {
 		return
 	}
 
-	queue := make([]*view, 0)
-	for i := range freshNodes {
-		n := &freshNodes[i]
-		st := nodestate.Parse(n.Metadata.Annotations)
-		if st.State != nil && st.State.ParseError == "" && st.State.State == nodestate.Requested {
-			queue = append(queue, &view{node: n, st: st, ready: n.Ready(), cp: n.IsControlPlane()})
-		}
-	}
+	queue := collectQueue(freshNodes)
 	sortQueue(queue)
 
 	// Window gate (PLAN.md §3.5): a non-forced candidate is admitted
 	// only while a reboot window is open. now was sampled once for the
 	// cycle, so every candidate sees the same openness.
 	windowOpen := cron.WindowsOpen(fc.RebootWindows, fc.RebootWindowGrace, now)
-	for _, v := range queue {
-		if inFlight >= fc.MaxConcurrentReboots || cpInFlight >= 1 {
-			break
+	f.admitQueue(ctx, queue, pdbs, pods, now, windowOpen)
+}
+
+func (f *Feature) admissionHeld(anyFailed, queuedNotReady bool, fc config.Config) bool {
+	if fc.OnRebootFailure == "pause" && anyFailed {
+		f.noteEvent("queue-paused", "", "QueuePaused",
+			"reboot queue paused: a node is in failed state; clear it with DELETE /reboots/<node> to resume", true, true)
+		return true
+	}
+	if queuedNotReady {
+		f.noteEvent("queue-held", "", "QueueHeldNotReady",
+			"reboot queue held: a requested (queued) node is NotReady", true, true)
+		return true
+	}
+	return false
+}
+
+func collectQueue(nodes []kube.Node) []*view {
+	queue := make([]*view, 0)
+	for i := range nodes {
+		n := &nodes[i]
+		st := nodestate.Parse(n.Metadata.Annotations)
+		if st.State != nil && st.State.ParseError == "" && st.State.State == nodestate.Requested {
+			queue = append(queue, &view{node: n, st: st, ready: n.Ready(), cp: n.IsControlPlane()})
 		}
+	}
+	return queue
+}
+
+func (f *Feature) admitQueue(ctx context.Context, queue []*view, pdbs []kube.PodDisruptionBudget, pods []kube.Pod, now time.Time, windowOpen bool) {
+	for _, v := range queue {
 		if !forceOf(v.st) && !windowOpen {
 			// Held nodes wait; the loop still serves forced
 			// candidates queued behind them (continue, not break:
@@ -96,43 +121,55 @@ func (f *Feature) runOrchestrator(ctx context.Context) {
 				"reboot waiting for a reboots.windows window; configure one or re-issue with force", false, true)
 			continue
 		}
-		if !forceOf(v.st) {
-			blocked := pdbBlocked(v.node, pdbs, pods)
-			if len(blocked) > 0 {
-				f.writeBlockedBy(ctx, v, blocked)
-				f.noteEvent("pdb:"+v.node.Metadata.Name, v.node.Metadata.Name, "PDBBlocked",
-					"reboot blocked by PDBs: "+join(blocked)+"; fix the workload/PDB, DELETE the request, or re-issue with force", true, true)
-				continue // blocked node skipped; later nodes may proceed
-			}
+		if f.pdbBlocks(ctx, v, pdbs, pods) {
+			continue // blocked node skipped; later nodes may proceed
 		}
-		// Lease re-validated before every transition patch (3.1).
-		if !f.leas.VerifyOwnership(ctx) {
-			f.log.Warn("lease ownership lost before transition; skipping admission")
+		if f.admitOne(ctx, v, now) {
 			return
 		}
-		name := v.node.Metadata.Name
-		err := nodestate.PatchTransition(ctx, f.kube, name, 3, func(fresh *kube.Node) (map[string]any, bool) {
-			st := nodestate.Parse(fresh.Metadata.Annotations)
-			if st.State == nil || st.State.ParseError != "" || st.State.State != nodestate.Requested {
-				return nil, false
-			}
-			statusRaw, _ := fresh.Metadata.Annotations[nodestate.AnnStatus]
-			return nodestate.ToDrainingPatch(fresh.Metadata.ResourceVersion, now, statusRaw, fresh.Spec.Unschedulable), true
-		})
-		switch {
-		case err == nil:
-			inFlight++
-			if v.cp {
-				cpInFlight++
-			}
-			f.event(name, "RebootDraining", "drain started (cordon + eviction)", false)
-			return // one admission per cycle
-		case err == nodestate.ErrAbort:
-			continue // raced into another state; try the next candidate
-		default:
-			f.log.Warn("admission patch failed", "node", name, "err", err)
-			return
+	}
+}
+
+func (f *Feature) pdbBlocks(ctx context.Context, v *view, pdbs []kube.PodDisruptionBudget, pods []kube.Pod) bool {
+	if forceOf(v.st) {
+		return false
+	}
+	blocked := pdbBlocked(v.node, pdbs, pods)
+	if len(blocked) == 0 {
+		return false
+	}
+	f.writeBlockedBy(ctx, v, blocked)
+	f.noteEvent("pdb:"+v.node.Metadata.Name, v.node.Metadata.Name, "PDBBlocked",
+		"reboot blocked by PDBs: "+join(blocked)+"; fix the workload/PDB, DELETE the request, or re-issue with force", true, true)
+	return true
+}
+
+// admitOne performs one admission transition; it reports whether the
+// admission loop should stop for this cycle.
+func (f *Feature) admitOne(ctx context.Context, v *view, now time.Time) bool {
+	// Lease re-validated before every transition patch (3.1).
+	if !f.leas.VerifyOwnership(ctx) {
+		f.log.Warn("lease ownership lost before transition; skipping admission")
+		return true
+	}
+	name := v.node.Metadata.Name
+	err := nodestate.PatchTransition(ctx, f.kube, name, 3, func(fresh *kube.Node) (map[string]any, bool) {
+		st := nodestate.Parse(fresh.Metadata.Annotations)
+		if st.State == nil || st.State.ParseError != "" || st.State.State != nodestate.Requested {
+			return nil, false
 		}
+		statusRaw, _ := fresh.Metadata.Annotations[nodestate.AnnStatus]
+		return nodestate.ToDrainingPatch(fresh.Metadata.ResourceVersion, now, statusRaw, fresh.Spec.Unschedulable), true
+	})
+	switch {
+	case err == nil:
+		f.event(name, "RebootDraining", "drain started (cordon + eviction)", false)
+		return true // one admission per cycle
+	case err == nodestate.ErrAbort:
+		return false // raced into another state; try the next candidate
+	default:
+		f.log.Warn("admission patch failed", "node", name, "err", err)
+		return true
 	}
 }
 

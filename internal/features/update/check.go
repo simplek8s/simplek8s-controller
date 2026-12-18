@@ -29,32 +29,13 @@ type CheckResult struct {
 // change, rate-limited log + event".
 func (f *Feature) Check(ctx context.Context, node *kube.Node, repoURL, flavor string) (CheckResult, error) {
 	res := CheckResult{URL: repoURL}
-	if repoURL == "" {
-		return res, fmt.Errorf("no release repo URL")
-	}
-	if flavor == "" {
-		return res, fmt.Errorf("unresolved board flavor")
+	if err := validateCheckArgs(repoURL, flavor); err != nil {
+		return res, err
 	}
 
 	base := strings.TrimSuffix(repoURL, "/")
-	indexBytes, err := updatecore.FetchBytes(ctx, f.http, base+"/"+updatecore.IndexFile)
+	indexBytes, err := f.fetchVerifiedIndex(ctx, base)
 	if err != nil {
-		return res, fmt.Errorf("fetch %s: %w", updatecore.IndexFile, err)
-	}
-	sigBytes, err := updatecore.FetchBytes(ctx, f.http, base+"/"+updatecore.IndexSignature)
-	if err != nil {
-		return res, fmt.Errorf("fetch %s: %w", updatecore.IndexSignature, err)
-	}
-
-	keyringPath, err := updatecore.ResolveKeyring(f.cfg.CustomKeyring, f.cfg.EmbeddedKeyring)
-	if err != nil {
-		return res, err
-	}
-	keyring, err := updatecore.LoadKeyring(keyringPath)
-	if err != nil {
-		return res, err
-	}
-	if _, err := updatecore.VerifyIndex(f.log, keyring, indexBytes, sigBytes); err != nil {
 		return res, err
 	}
 
@@ -63,24 +44,66 @@ func (f *Feature) Check(ctx context.Context, node *kube.Node, repoURL, flavor st
 		return res, err
 	}
 
-	arch := flavor
-	res.Arch = arch
+	res.Arch = flavor
 	res.Sums = sums
+	res.Latest = latestForArch(sums, flavor)
+
+	res.Running = updatecore.RunningVersion(node.Status.NodeInfo.KernelVersion)
+	if res.Latest != "" {
+		res.Available = res.Running == "" || updatecore.NewerTS(res.Latest, res.Running)
+		res.Artifact = updatecore.ImageArtifactName(res.Latest, flavor)
+		res.Checksum = sums[res.Artifact]
+	}
+	return res, nil
+}
+
+func validateCheckArgs(repoURL, flavor string) error {
+	if repoURL == "" {
+		return fmt.Errorf("no release repo URL")
+	}
+	if flavor == "" {
+		return fmt.Errorf("unresolved board flavor")
+	}
+	return nil
+}
+
+// fetchVerifiedIndex fetches the index and its detached signature and returns
+// the verified index bytes, keyring resolution/verification included.
+func (f *Feature) fetchVerifiedIndex(ctx context.Context, base string) ([]byte, error) {
+	indexBytes, err := updatecore.FetchBytes(ctx, f.http, base+"/"+updatecore.IndexFile)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", updatecore.IndexFile, err)
+	}
+	sigBytes, err := updatecore.FetchBytes(ctx, f.http, base+"/"+updatecore.IndexSignature)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", updatecore.IndexSignature, err)
+	}
+
+	keyringPath, err := updatecore.ResolveKeyring(f.cfg.CustomKeyring, f.cfg.EmbeddedKeyring)
+	if err != nil {
+		return nil, err
+	}
+	keyring, err := updatecore.LoadKeyring(keyringPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := updatecore.VerifyIndex(f.log, keyring, indexBytes, sigBytes); err != nil {
+		return nil, err
+	}
+	return indexBytes, nil
+}
+
+// latestForArch returns the newest release ts in sums for the given flavor.
+func latestForArch(sums map[string]string, arch string) string {
+	latest := ""
 	for file := range sums {
 		ts, fileArch, isImg := updatecore.ParseImgRelease(file)
 		if !isImg || fileArch != arch {
 			continue
 		}
-		if res.Latest == "" || updatecore.NewerTS(ts, res.Latest) {
-			res.Latest = ts
+		if latest == "" || updatecore.NewerTS(ts, latest) {
+			latest = ts
 		}
 	}
-
-	res.Running = updatecore.RunningVersion(node.Status.NodeInfo.KernelVersion)
-	if res.Latest != "" {
-		res.Available = res.Running == "" || updatecore.NewerTS(res.Latest, res.Running)
-		res.Artifact = updatecore.ImageArtifactName(res.Latest, arch)
-		res.Checksum = sums[res.Artifact]
-	}
-	return res, nil
+	return latest
 }

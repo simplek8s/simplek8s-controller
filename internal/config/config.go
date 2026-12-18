@@ -61,92 +61,116 @@ func Defaults() Config {
 func Parse(base Config, data map[string]string) (Config, []string) {
 	out := base
 	var warns []string
-	if len(data) > 0 {
-		keys := make([]string, 0, len(data))
-		for k := range data {
-			keys = append(keys, k)
+	for _, k := range sortedKeys(data) {
+		raw := data[k]
+		ok, handled := applyRebootKey(&out, k, raw)
+		if !handled {
+			ok, handled = applyUpdateKey(&out, k, raw)
 		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			raw := data[k]
-			ok := true
-			switch k {
-			case "reboots.max-concurrent":
-				if v, valid := parseMinInt(raw, 0); valid {
-					out.MaxConcurrentReboots = v
-				} else {
-					ok = false
-				}
-			case "reboots.on-failure":
-				if v, valid := parseEnum(raw, "pause", "continue"); valid {
-					out.OnRebootFailure = v
-				} else {
-					ok = false
-				}
-			case "reboots.drain-timeout":
-				if v, valid := parseDuration(raw); valid {
-					out.RebootDrainTimeout = v
-				} else {
-					ok = false
-				}
-			case "reboots.issue-grace":
-				if v, valid := parseDuration(raw); valid {
-					out.RebootIssueGrace = v
-				} else {
-					ok = false
-				}
-			case "reboots.windows":
-				if v, valid := parseScheduleList(raw); valid {
-					out.RebootWindows = v
-				} else {
-					ok = false
-				}
-			case "reboots.window-grace":
-				if v, valid := parseDuration(raw); valid {
-					out.RebootWindowGrace = v
-				} else {
-					ok = false
-				}
-			case "updates.url":
-				if v, valid := parseURL(raw); valid {
-					out.UpdateURL = v
-				} else {
-					ok = false
-				}
-			case "updates.preserve":
-				if v, valid := parseMinInt(raw, 1); valid {
-					out.UpdatePreserve = v
-				} else {
-					ok = false
-				}
-			case "updates.max-percent-usage":
-				if v, valid := parseRangeInt(raw, 1, 100); valid {
-					out.UpdateMaxPercentUsage = v
-				} else {
-					ok = false
-				}
-			case "updates.windows":
-				if v, valid := parseScheduleList(raw); valid {
-					out.UpdateWindows = v
-				} else {
-					ok = false
-				}
-			case "updates.window-grace":
-				if v, valid := parseDuration(raw); valid {
-					out.UpdateWindowGrace = v
-				} else {
-					ok = false
-				}
-			default:
-				warns = append(warns, fmt.Sprintf("unknown config key %q ignored", k))
-				continue
-			}
-			if !ok {
-				warns = append(warns, fmt.Sprintf("invalid config value %s=%q; keeping previous", k, raw))
-			}
+		switch {
+		case !handled:
+			warns = append(warns, fmt.Sprintf("unknown config key %q ignored", k))
+		case !ok:
+			warns = append(warns, fmt.Sprintf("invalid config value %s=%q; keeping previous", k, raw))
 		}
 	}
 	return out, warns
+}
+
+func sortedKeys(data map[string]string) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func applyRebootKey(out *Config, k, raw string) (ok, handled bool) {
+	ok = true
+	switch k {
+	case "reboots.max-concurrent":
+		if v, valid := parseMinInt(raw, 0); valid {
+			out.MaxConcurrentReboots = v
+		} else {
+			ok = false
+		}
+	case "reboots.on-failure":
+		if v, valid := parseEnum(raw, "pause", "continue"); valid {
+			out.OnRebootFailure = v
+		} else {
+			ok = false
+		}
+	case "reboots.drain-timeout":
+		if v, valid := parseDuration(raw); valid {
+			out.RebootDrainTimeout = v
+		} else {
+			ok = false
+		}
+	case "reboots.issue-grace":
+		if v, valid := parseDuration(raw); valid {
+			out.RebootIssueGrace = v
+		} else {
+			ok = false
+		}
+	case "reboots.windows":
+		if v, valid := parseScheduleList(raw); valid {
+			out.RebootWindows = v
+		} else {
+			ok = false
+		}
+	case "reboots.window-grace":
+		if v, valid := parseDuration(raw); valid {
+			out.RebootWindowGrace = v
+		} else {
+			ok = false
+		}
+	default:
+		return false, false
+	}
+	return ok, true
+}
+
+func applyUpdateKey(out *Config, k, raw string) (ok, handled bool) {
+	ok = true
+	switch k {
+	case "updates.url":
+		if v, valid := parseURL(raw); valid {
+			out.UpdateURL = v
+		} else {
+			ok = false
+		}
+	case "updates.preserve":
+		if v, valid := parseMinInt(raw, 1); valid {
+			out.UpdatePreserve = v
+		} else {
+			ok = false
+		}
+	case "updates.max-percent-usage":
+		if v, valid := parseRangeInt(raw, 1, 100); valid {
+			out.UpdateMaxPercentUsage = v
+		} else {
+			ok = false
+		}
+	case "updates.windows":
+		if v, valid := parseScheduleList(raw); valid {
+			out.UpdateWindows = v
+		} else {
+			ok = false
+		}
+	case "updates.window-grace":
+		if v, valid := parseDuration(raw); valid {
+			out.UpdateWindowGrace = v
+		} else {
+			ok = false
+		}
+	default:
+		return false, false
+	}
+	return ok, true
 }
 
 func parseDuration(raw string) (time.Duration, bool) {

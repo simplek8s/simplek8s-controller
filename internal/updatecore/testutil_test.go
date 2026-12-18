@@ -170,20 +170,6 @@ func releaseRepo(t *testing.T, key *testKey, armoredSig bool, files map[string][
 	return srv
 }
 
-// kernelIndex is a realistic index: two x86-64 image releases and one
-// aarch64 (.img.zst), plus non-image and legacy .kernel/.efi files that
-// must be ignored (M10: release images are the only update artifact).
-func kernelIndex() map[string][]byte {
-	return map[string][]byte{
-		"simplek8s.202601010000.x86-64.img.zst":    []byte("old-kernel"),
-		"simplek8s.202608291203.x86-64.img.zst":    []byte("new-kernel"),
-		"simplek8s.202605050000.aarch64.img.zst":   []byte("arm-kernel"),
-		"simplek8s.202608291203.x86-64.efi.zst":    []byte("legacy-efi"), // no longer consumed
-		"simplek8s.202608291203.x86-64.kernel.zst": []byte("legacy"),     // legacy .kernel: ignored
-		"info.json": []byte("{}"),
-	}
-}
-
 // buildBootImage creates a small MBR+FAT32 .img containing files
 // (slash-separated paths relative to the boot partition root). Only for
 // tests: the production image is much larger but has the same contract.

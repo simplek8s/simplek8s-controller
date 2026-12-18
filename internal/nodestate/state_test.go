@@ -36,7 +36,12 @@ func TestParseAndSerializeRoundtrip(t *testing.T) {
 		AnnStatus:  `{"blockedBy":["ns1/pdb1"],"cordonedPrev":true}`,
 	}
 	ns := Parse(anns)
+	checkRoundtripState(t, ns, now)
+	checkRoundtripSerialization(t, now)
+}
 
+func checkRoundtripState(t *testing.T, ns *NodeState, now time.Time) {
+	t.Helper()
 	if !ns.InLifecycle() || ns.State.State != Draining || !ns.State.Since.Equal(now) {
 		t.Fatalf("state: %+v", ns.State)
 	}
@@ -55,7 +60,10 @@ func TestParseAndSerializeRoundtrip(t *testing.T) {
 	if !ns.InFlight() {
 		t.Fatal("draining must hold a slot")
 	}
+}
 
+func checkRoundtripSerialization(t *testing.T, now time.Time) {
+	t.Helper()
 	// State+since atomic roundtrip.
 	var sv struct {
 		State string `json:"state"`

@@ -198,27 +198,9 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 }
 
 func (c *Client) attempt(ctx context.Context, method, path string, query url.Values, payload []byte, out any) error {
-	token, err := c.token()
+	req, err := c.buildRequest(ctx, method, path, query, payload)
 	if err != nil {
 		return err
-	}
-	u := c.cfg.Endpoint + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
-	}
-	var reader io.Reader
-	if payload != nil {
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, reader)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("User-Agent", c.ua)
-	req.Header.Set("Accept", "application/json")
-	if payload != nil && method != http.MethodGet && method != http.MethodDelete {
-		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -230,23 +212,7 @@ func (c *Client) attempt(ctx context.Context, method, path string, query url.Val
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		se := &StatusError{Code: resp.StatusCode}
-		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if secs, err := strconv.Atoi(ra); err == nil {
-				se.RetryAfter = time.Duration(secs) * time.Second
-			}
-		}
-		var status struct {
-			Reason  string `json:"reason"`
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(data, &status)
-		se.Reason = status.Reason
-		se.Message = status.Message
-		if se.Message == "" {
-			se.Message = string(bytes.TrimSpace(data))
-		}
-		return se
+		return responseStatusError(resp, data)
 	}
 	if out != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -254,6 +220,52 @@ func (c *Client) attempt(ctx context.Context, method, path string, query url.Val
 		}
 	}
 	return nil
+}
+
+func (c *Client) buildRequest(ctx context.Context, method, path string, query url.Values, payload []byte) (*http.Request, error) {
+	token, err := c.token()
+	if err != nil {
+		return nil, err
+	}
+	u := c.cfg.Endpoint + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	var reader io.Reader
+	if payload != nil {
+		reader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", c.ua)
+	req.Header.Set("Accept", "application/json")
+	if payload != nil && method != http.MethodGet && method != http.MethodDelete {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+func responseStatusError(resp *http.Response, data []byte) error {
+	se := &StatusError{Code: resp.StatusCode}
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil {
+			se.RetryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	var status struct {
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(data, &status)
+	se.Reason = status.Reason
+	se.Message = status.Message
+	if se.Message == "" {
+		se.Message = string(bytes.TrimSpace(data))
+	}
+	return se
 }
 
 // --- Convenience verbs -------------------------------------------------

@@ -76,8 +76,12 @@ func (k *testKey) sign(t *testing.T, data []byte, armored bool) []byte {
 
 // sha256line renders one SHA256SUMS line for payload.
 func sha256line(payload []byte, name string) string {
+	return fmt.Sprintf("%s  %s", releaseChecksum(payload), name)
+}
+
+func releaseChecksum(payload []byte) string {
 	sum := sha256.Sum256(payload)
-	return fmt.Sprintf("%x  %s", sum, name)
+	return fmt.Sprintf("%x", sum)
 }
 
 // releaseRepo serves a signed release index: SHA256SUMS + SHA256SUMS.gpg

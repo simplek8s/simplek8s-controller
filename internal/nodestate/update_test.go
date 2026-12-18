@@ -44,16 +44,28 @@ func TestParseUpdate(t *testing.T) {
 }
 
 func TestPreconds(t *testing.T) {
-	absent := &UpdateInfo{}
-	set := func(v string) *UpdateInfo { return &UpdateInfo{NextKernelPresent: true, NextKernel: v} }
+	checkPrecondAbsentAndAnchor(t)
+	checkPrecondGoalMarkers(t)
+	checkPrecondValue(t)
+}
 
-	if !PrecondAbsent(absent) || PrecondAbsent(set("1")) {
+func precondSet(v string) *UpdateInfo {
+	return &UpdateInfo{NextKernelPresent: true, NextKernel: v}
+}
+
+func checkPrecondAbsentAndAnchor(t *testing.T) {
+	absent := &UpdateInfo{}
+	if !PrecondAbsent(absent) || PrecondAbsent(precondSet("1")) {
 		t.Fatal("PrecondAbsent wrong")
 	}
 	q := PrecondAnchor("202601010000")
-	if !q(absent) || !q(set("202601010000")) || q(set("202602020000")) {
+	if !q(absent) || !q(precondSet("202601010000")) || q(precondSet("202602020000")) {
 		t.Fatal("PrecondAnchor wrong")
 	}
+}
+
+func checkPrecondGoalMarkers(t *testing.T) {
+	q := PrecondAnchor("202601010000")
 	// A pinned goal freezes the quiescent anchor too (decision 35); an
 	// unknown (absent or malformed) marker is not a pin.
 	pinned := ParseUpdate(map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "202602020000"})
@@ -68,8 +80,12 @@ func TestPreconds(t *testing.T) {
 	if !q(unknown) || GoalIsPinned(unknown) || GoalIsManaged(unknown) {
 		t.Fatal("PrecondAnchor must allow an unknown (malformed) marker")
 	}
+}
+
+func checkPrecondValue(t *testing.T) {
+	absent := &UpdateInfo{}
 	p := PrecondValue("7")
-	if p(absent) || p(set("6")) || !p(set("7")) {
+	if p(absent) || p(precondSet("6")) || !p(precondSet("7")) {
 		t.Fatal("PrecondValue wrong")
 	}
 }

@@ -51,6 +51,7 @@ func TestManagedGoalSuperseded(t *testing.T) {
 		[]string{tsOld, tsGoal})
 	h.store.defGoal = tsGoal
 	h.repo.set(t, threeReleaseIndex())
+	h.markDeployed(tsGoal, "x86-64")
 	h.tick()
 
 	if got := h.store.stagedVersions(); len(got) != 1 || got[0] != tsNewest {
@@ -198,6 +199,7 @@ func TestInheritedGoalIsUnknownNotPinned(t *testing.T) {
 		[]string{tsOld, tsGoal})
 	h.store.defGoal = tsGoal
 	h.repo.set(t, threeReleaseIndex())
+	h.markDeployed(tsGoal, "x86-64")
 	h.tick()
 
 	if got := h.nextKernel(); got != tsGoal {
@@ -257,6 +259,7 @@ func TestSupersedeHonorsRebootState(t *testing.T) {
 				[]string{tsOld, tsGoal})
 			h.store.defGoal = tsGoal
 			h.repo.set(t, threeReleaseIndex())
+			h.markDeployed(tsGoal, "x86-64")
 			h.tick()
 
 			got := h.nextKernel()

@@ -32,8 +32,7 @@ func (f *Feature) reconcileBootloader(ctx context.Context, node *kube.Node, boot
 	f.mu.Lock()
 	known, last := f.goalKnown, f.lastGoal
 	f.mu.Unlock()
-	if known && !bootstrapped && startUI.NextKernel == last &&
-		(startUI.NextKernelPresent || last == "") {
+	if steadyBootloaderGoal(known, bootstrapped, startUI, last) {
 		return false // steady state: nothing changed
 	}
 	fresh, err := f.kube.GetNode(ctx, name)
@@ -71,18 +70,10 @@ func (f *Feature) reconcileBootloader(ctx context.Context, node *kube.Node, boot
 	// A genuine change (not a pod-start rediscovery): the goal moved
 	// since this pod last applied one.
 	changed := known && freshVal != last
-	repointed, err := f.cfg.Store.EnsureBootGoal(ctx, freshVal, arch)
-	if err != nil {
-		if errors.Is(err, updatecore.ErrGoalAbsent) {
-			// Pin ahead of staging: the annotation leads, the
-			// file arrives later; staging completes it (§3.4).
-			f.setGoalKnown(freshVal)
-			return false
-		}
-		f.log.Warn("update: bootloader reconcile failed; retrying next cycle", "version", freshVal, "err", err)
+	repointed, ok := f.ensureBootGoal(ctx, freshVal, arch)
+	if !ok {
 		return false
 	}
-	f.setGoalKnown(freshVal)
 	// Re-arm case 1 rides transitions only (decision 34): a goal
 	// change, or a re-point that changed DEFAULT. A no-op observation
 	// — pod start rediscovering the applied goal — never re-arms, so
@@ -91,6 +82,32 @@ func (f *Feature) reconcileBootloader(ctx context.Context, node *kube.Node, boot
 		return f.rearmIfCompleted(ctx, name)
 	}
 	return false
+}
+
+// steadyBootloaderGoal reports whether the start-of-cycle view matches the
+// last goal this pod applied, so reconciliation can skip all disk/API work.
+func steadyBootloaderGoal(known, bootstrapped bool, ui *nodestate.UpdateInfo, last string) bool {
+	return known && !bootstrapped && ui.NextKernel == last &&
+		(ui.NextKernelPresent || last == "")
+}
+
+// ensureBootGoal re-points the bootloader to version and records it as the
+// last applied goal on success. ok is false on failure (already logged);
+// ErrGoalAbsent records the pin-ahead value without re-pointing.
+func (f *Feature) ensureBootGoal(ctx context.Context, version, arch string) (repointed, ok bool) {
+	repointed, err := f.cfg.Store.EnsureBootGoal(ctx, version, arch)
+	if err != nil {
+		if errors.Is(err, updatecore.ErrGoalAbsent) {
+			// Pin ahead of staging: the annotation leads, the
+			// file arrives later; staging completes it (§3.4).
+			f.setGoalKnown(version)
+			return false, false
+		}
+		f.log.Warn("update: bootloader reconcile failed; retrying next cycle", "version", version, "err", err)
+		return false, false
+	}
+	f.setGoalKnown(version)
+	return repointed, true
 }
 
 func (f *Feature) setGoalKnown(v string) {

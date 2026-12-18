@@ -71,30 +71,11 @@ func detectWizardState() wizardState {
 }
 
 // runWizard implements `nodectl wizard [--listen 0.0.0.0:5443]`.
+// runWizard implements `nodectl wizard [--listen 0.0.0.0:5443]`.
 func runWizard(log *slog.Logger, args []string) int {
-	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var listen string
-	fs.StringVar(&listen, "listen", "0.0.0.0:5443", "HTTPS listen address (host:port)")
-	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			return exitOK
-		}
-		return exitMisuse
-	}
-	if fs.NArg() != 0 {
-		subcommandUsage(fs, "Usage: nodectl wizard [--listen 0.0.0.0:5443]")
-		return exitMisuse
-	}
-	host, portStr, err := net.SplitHostPort(listen)
-	if err != nil || host == "" {
-		log.Error("invalid listen address (want host:port)", "listen", listen)
-		return exitMisuse
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		log.Error("invalid listen port", "listen", listen)
-		return exitMisuse
+	listen, port, code, ok := parseWizardArgs(log, args)
+	if !ok {
+		return code
 	}
 	if code := requireRoot(log); code != exitOK {
 		return code
@@ -146,6 +127,34 @@ func runWizard(log *slog.Logger, args []string) int {
 		return exitOperational
 	}
 	return exitOK
+}
+
+func parseWizardArgs(log *slog.Logger, args []string) (string, int, int, bool) {
+	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	var listen string
+	fs.StringVar(&listen, "listen", "0.0.0.0:5443", "HTTPS listen address (host:port)")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return "", 0, exitOK, false
+		}
+		return "", 0, exitMisuse, false
+	}
+	if fs.NArg() != 0 {
+		subcommandUsage(fs, "Usage: nodectl wizard [--listen 0.0.0.0:5443]")
+		return "", 0, exitMisuse, false
+	}
+	host, portStr, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		log.Error("invalid listen address (want host:port)", "listen", listen)
+		return "", 0, exitMisuse, false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		log.Error("invalid listen port", "listen", listen)
+		return "", 0, exitMisuse, false
+	}
+	return listen, port, exitOK, true
 }
 
 // wizardMux wires the SPA plus the JSON API.

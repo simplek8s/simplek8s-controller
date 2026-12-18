@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"time"
 
 	"github.com/simplek8s/simplek8s-controller/internal/kube"
 	"github.com/simplek8s/simplek8s-controller/internal/nodestate"
@@ -24,17 +25,8 @@ func startCommand(ctx context.Context, cmd []string) error {
 // All writes are conditional and re-read the node first; otherwise
 // nothing is written.
 func (f *Feature) runLocal(ctx context.Context) {
-	node, err := f.kube.GetNode(ctx, f.cfg.NodeName)
-	if err != nil {
-		return
-	}
-	st := nodestate.Parse(node.Metadata.Annotations)
-	if st.State == nil || st.State.ParseError != "" || st.State.State != nodestate.Rebooting {
-		return
-	}
-	bootID, err := f.cfg.BootIDFunc()
-	if err != nil {
-		f.log.Warn("cannot read host boot ID; reboot checks skipped", "err", err)
+	node, st, bootID, ok := f.localPreconditions(ctx)
+	if !ok {
 		return
 	}
 	now := f.cfg.Now()
@@ -43,27 +35,9 @@ func (f *Feature) runLocal(ctx context.Context) {
 
 	switch {
 	case execInfo == nil || !execInfo.Present:
-		// Issue (idempotent): precondition state==rebooting and no
-		// readable exec. The patch goes first; nsenter only after it
-		// succeeds.
-		e := nodestate.ExecInfo{
-			IssuedAt:       now,
-			BootID:         bootID,
-			Attempt:        1,
-			ExecutorPodUID: f.cfg.PodUID,
-		}
-		patched, err := f.guardedExecPatch(ctx, node.Metadata.ResourceVersion,
-			func(freshSt *nodestate.NodeState) bool {
-				return freshSt.Exec == nil || !freshSt.Exec.Present
-			},
-			e)
-		if err != nil {
-			return
-		}
-		if !patched {
-			return
-		}
-		f.issueReboot()
+		f.localIssue(ctx, node, bootID, now, 1, func(freshSt *nodestate.NodeState) bool {
+			return freshSt.Exec == nil || !freshSt.Exec.Present
+		})
 
 	case execInfo.ParseError != "":
 		// Corrupt exec: the checks simply do not run until fixed (3.3.3).
@@ -71,53 +45,87 @@ func (f *Feature) runLocal(ctx context.Context) {
 			"reboot-exec annotation is unparseable; issue/confirm checks are paused until it is repaired or the node is cleared with DELETE /reboots/"+f.cfg.NodeName, true, true)
 
 	case execInfo.BootID == bootID:
-		// Boot ID unchanged: either a crash between patch and nsenter
-		// (re-issue once within the grace) or a no-effect reboot
-		// (fail past the grace, measured from the latest issuedAt).
-		switch {
-		case execInfo.Attempt == 1 && !now.After(execInfo.IssuedAt.Add(issueGrace)):
-			e := nodestate.ExecInfo{
-				IssuedAt:       now,
-				BootID:         bootID,
-				Attempt:        2,
-				ExecutorPodUID: f.cfg.PodUID,
-			}
-			patched, err := f.guardedExecPatch(ctx, node.Metadata.ResourceVersion,
-				func(freshSt *nodestate.NodeState) bool {
-					return freshSt.Exec.Present && freshSt.Exec.ParseError == "" &&
-						freshSt.Exec.Attempt == 1 &&
-						freshSt.Exec.BootID == bootID &&
-						!f.cfg.Now().After(freshSt.Exec.IssuedAt.Add(issueGrace))
-				},
-				e)
-			if err != nil || !patched {
-				return
-			}
-			f.issueReboot()
-		case now.After(execInfo.IssuedAt.Add(issueGrace)):
-			f.localFailed(ctx, "reboot did not take effect: host boot ID unchanged "+issueGrace.String()+" after issuedAt")
-		}
-		// attempt==2 within grace: wait; no second re-issue.
+		f.localBootUnchanged(ctx, node, execInfo, bootID, now, issueGrace)
 
 	default:
-		// Boot ID changed: the reboot happened. Add confirmedAt once.
-		if execInfo.ConfirmedAt == nil {
-			confirmed := now
-			_, err := f.guardedExecPatch(ctx, node.Metadata.ResourceVersion,
-				func(freshSt *nodestate.NodeState) bool {
-					return freshSt.Exec.Present && freshSt.Exec.ParseError == "" && freshSt.Exec.ConfirmedAt == nil
-				},
-				nodestate.ExecInfo{
-					IssuedAt:       execInfo.IssuedAt,
-					BootID:         execInfo.BootID,
-					Attempt:        execInfo.Attempt,
-					ExecutorPodUID: execInfo.ExecutorPodUID,
-					ConfirmedAt:    &confirmed,
-				})
-			if err != nil {
-				f.log.Warn("confirm patch failed", "err", err)
-			}
-		}
+		f.localConfirm(ctx, node, execInfo, now)
+	}
+}
+
+// localPreconditions reads the node, requires the rebooting state, and
+// reads the host boot ID; false means this cycle writes nothing.
+func (f *Feature) localPreconditions(ctx context.Context) (*kube.Node, *nodestate.NodeState, string, bool) {
+	node, err := f.kube.GetNode(ctx, f.cfg.NodeName)
+	if err != nil {
+		return nil, nil, "", false
+	}
+	st := nodestate.Parse(node.Metadata.Annotations)
+	if st.State == nil || st.State.ParseError != "" || st.State.State != nodestate.Rebooting {
+		return nil, nil, "", false
+	}
+	bootID, err := f.cfg.BootIDFunc()
+	if err != nil {
+		f.log.Warn("cannot read host boot ID; reboot checks skipped", "err", err)
+		return nil, nil, "", false
+	}
+	return node, st, bootID, true
+}
+
+// localIssue writes the exec record (patch first) and then runs nsenter.
+// The patch is conditional: on error or a lost guard nothing runs.
+func (f *Feature) localIssue(ctx context.Context, node *kube.Node, bootID string, now time.Time, attempt int, guard func(fresh *nodestate.NodeState) bool) {
+	e := nodestate.ExecInfo{
+		IssuedAt:       now,
+		BootID:         bootID,
+		Attempt:        attempt,
+		ExecutorPodUID: f.cfg.PodUID,
+	}
+	patched, err := f.guardedExecPatch(ctx, node.Metadata.ResourceVersion, guard, e)
+	if err != nil || !patched {
+		return
+	}
+	f.issueReboot()
+}
+
+// localBootUnchanged handles the unchanged boot ID: either a crash
+// between patch and nsenter (re-issue once within the grace) or a
+// no-effect reboot (fail past the grace, measured from the latest
+// issuedAt).
+func (f *Feature) localBootUnchanged(ctx context.Context, node *kube.Node, execInfo *nodestate.ExecInfo, bootID string, now time.Time, issueGrace time.Duration) {
+	if execInfo.Attempt == 1 && !now.After(execInfo.IssuedAt.Add(issueGrace)) {
+		f.localIssue(ctx, node, bootID, now, 2, func(freshSt *nodestate.NodeState) bool {
+			return freshSt.Exec.Present && freshSt.Exec.ParseError == "" &&
+				freshSt.Exec.Attempt == 1 &&
+				freshSt.Exec.BootID == bootID &&
+				!f.cfg.Now().After(freshSt.Exec.IssuedAt.Add(issueGrace))
+		})
+		return
+	}
+	if now.After(execInfo.IssuedAt.Add(issueGrace)) {
+		f.localFailed(ctx, "reboot did not take effect: host boot ID unchanged "+issueGrace.String()+" after issuedAt")
+	}
+	// attempt==2 within grace: wait; no second re-issue.
+}
+
+// localConfirm records confirmedAt once after the boot ID changed.
+func (f *Feature) localConfirm(ctx context.Context, node *kube.Node, execInfo *nodestate.ExecInfo, now time.Time) {
+	if execInfo.ConfirmedAt != nil {
+		return
+	}
+	confirmed := now
+	_, err := f.guardedExecPatch(ctx, node.Metadata.ResourceVersion,
+		func(freshSt *nodestate.NodeState) bool {
+			return freshSt.Exec.Present && freshSt.Exec.ParseError == "" && freshSt.Exec.ConfirmedAt == nil
+		},
+		nodestate.ExecInfo{
+			IssuedAt:       execInfo.IssuedAt,
+			BootID:         execInfo.BootID,
+			Attempt:        execInfo.Attempt,
+			ExecutorPodUID: execInfo.ExecutorPodUID,
+			ConfirmedAt:    &confirmed,
+		})
+	if err != nil {
+		f.log.Warn("confirm patch failed", "err", err)
 	}
 }
 

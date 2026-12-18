@@ -251,29 +251,21 @@ func TestDiskModel(t *testing.T) {
 	if err := os.MkdirAll(dev, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sys, "sda", "size"), []byte("4194304\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(sys, "sda", "size"), "4194304\n")
 	oldSys, oldMounts := wizardSysBlock, wizardMountinfo
 	wizardSysBlock = sys
 	wizardMountinfo = filepath.Join(t.TempDir(), "mountinfo")
-	if err := os.WriteFile(wizardMountinfo, []byte("22 1 8:1 / / rw - ext4 /dev/sda1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, wizardMountinfo, "22 1 8:1 / / rw - ext4 /dev/sda1\n")
 	t.Cleanup(func() { wizardSysBlock, wizardMountinfo = oldSys, oldMounts })
 
 	if got := diskModel("sda"); got != "" {
 		t.Fatalf("absent model = %q, want empty", got)
 	}
-	if err := os.WriteFile(filepath.Join(dev, "model"), []byte("QEMU HARDDISK  \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(dev, "model"), "QEMU HARDDISK  \n")
 	if got := diskModel("sda"); got != "QEMU HARDDISK" {
 		t.Fatalf("model = %q", got)
 	}
-	if err := os.WriteFile(filepath.Join(dev, "rev"), []byte("2.5+\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(dev, "rev"), "2.5+\n")
 	if got := diskModel("sda"); got != "QEMU HARDDISK (rev 2.5+)" {
 		t.Fatalf("model+rev = %q", got)
 	}
@@ -303,14 +295,11 @@ func TestDiskModel(t *testing.T) {
 	if err := os.MkdirAll(dev, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dev, "vendor"), []byte("0x1af4\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(dev, "vendor"), "0x1af4\n")
 	if got := diskModel("sda"); got != "virtio 0x1af4" {
 		t.Fatalf("vendor fallback = %q", got)
 	}
 }
-
 func TestVirtualDisk(t *testing.T) {
 	for _, n := range []string{"loop0", "ram1", "dm-0", "md0", "zram0", "sr0", "nbd0"} {
 		if !virtualDisk(n) {

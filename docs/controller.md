@@ -525,7 +525,7 @@ corrupt state → guaranteed uniform clear, no uncordon. Success is
 
 ```sh
 make            # vet + test + build
-make test       # go test ./...
+make test       # test-go + gocyclo -over 15 + misspell
 make image      # docker image with version/commit/built baked in
 make deploy     # helm upgrade --install ./chart (TAG=vX.Y.Z pins the image)
 ```

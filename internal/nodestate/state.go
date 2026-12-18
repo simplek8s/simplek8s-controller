@@ -101,93 +101,118 @@ func (s *NodeState) InFlight() bool {
 // Parse decodes the four annotations tolerantly: a corrupt annotation never
 // panics; its fields render as absent and ParseError is set (3.3.3).
 func Parse(annotations map[string]string) *NodeState {
-	ns := &NodeState{}
-	if raw, ok := annotations[AnnState]; ok {
-		st := &StateInfo{Present: true, Raw: raw}
-		var v struct {
-			State string `json:"state"`
-			Since string `json:"since"`
-		}
-		if err := json.Unmarshal([]byte(raw), &v); err != nil || v.State == "" || v.Since == "" {
-			st.ParseError = "unparseable reboot-state: " + raw
-			if v.Since != "" {
-				if t, err := time.Parse(time.RFC3339, v.Since); err == nil {
-					st.Since = t
-				}
-			}
-		} else {
-			st.State = State(v.State)
-			if t, err := time.Parse(time.RFC3339, v.Since); err != nil {
-				st.ParseError = "bad since: " + v.Since
-			} else {
+	return &NodeState{
+		State:   parseState(annotations),
+		Request: parseRequest(annotations),
+		Exec:    parseExec(annotations),
+		Status:  parseStatus(annotations),
+	}
+}
+
+func parseState(annotations map[string]string) *StateInfo {
+	raw, ok := annotations[AnnState]
+	if !ok {
+		return nil
+	}
+	st := &StateInfo{Present: true, Raw: raw}
+	var v struct {
+		State string `json:"state"`
+		Since string `json:"since"`
+	}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil || v.State == "" || v.Since == "" {
+		st.ParseError = "unparseable reboot-state: " + raw
+		if v.Since != "" {
+			if t, err := time.Parse(time.RFC3339, v.Since); err == nil {
 				st.Since = t
 			}
 		}
-		ns.State = st
+		return st
 	}
-	if raw, ok := annotations[AnnRequest]; ok {
-		ri := &RequestInfo{Present: true}
-		var v struct {
-			ID    string `json:"id"`
-			By    string `json:"by"`
-			Force bool   `json:"force"`
-		}
-		if err := json.Unmarshal([]byte(raw), &v); err != nil {
-			ri.ParseError = "unparseable reboot-request"
-			// force defaults to false: never assume force from a corrupt
-			// annotation (3.3.3).
-		} else {
-			ri.ID, ri.By, ri.Force = v.ID, v.By, v.Force
-		}
-		ns.Request = ri
+	st.State = State(v.State)
+	if t, err := time.Parse(time.RFC3339, v.Since); err != nil {
+		st.ParseError = "bad since: " + v.Since
+	} else {
+		st.Since = t
 	}
-	if raw, ok := annotations[AnnExec]; ok {
-		ei := &ExecInfo{Present: true}
-		var v struct {
-			IssuedAt       string  `json:"issuedAt"`
-			BootID         string  `json:"bootId"`
-			Attempt        int     `json:"attempt"`
-			ExecutorPodUID string  `json:"executorPodUID"`
-			ConfirmedAt    *string `json:"confirmedAt"`
-		}
-		if err := json.Unmarshal([]byte(raw), &v); err != nil || v.IssuedAt == "" {
-			ei.ParseError = "unparseable reboot-exec"
-		} else {
-			if t, err := time.Parse(time.RFC3339, v.IssuedAt); err != nil {
-				ei.ParseError = "bad issuedAt"
-			} else {
-				ei.IssuedAt = t
-				ei.BootID = v.BootID
-				ei.Attempt = v.Attempt
-				ei.ExecutorPodUID = v.ExecutorPodUID
-				if v.ConfirmedAt != nil {
-					if t, err := time.Parse(time.RFC3339, *v.ConfirmedAt); err == nil {
-						ei.ConfirmedAt = &t
-					}
-				}
-			}
-		}
-		ns.Exec = ei
+	return st
+}
+
+func parseRequest(annotations map[string]string) *RequestInfo {
+	raw, ok := annotations[AnnRequest]
+	if !ok {
+		return nil
 	}
-	if raw, ok := annotations[AnnStatus]; ok {
-		si := &StatusInfo{Present: true}
-		var v struct {
-			BlockedBy    []string `json:"blockedBy"`
-			Error        string   `json:"error"`
-			CordonedPrev *bool    `json:"cordonedPrev"`
-		}
-		if err := json.Unmarshal([]byte(raw), &v); err != nil {
-			si.ParseError = "unparseable reboot-status"
-			// fields render as absent; cordonedPrev is UNREADABLE, which
-			// callers must treat as "do not uncordon" (3.3.2).
-		} else {
-			si.BlockedBy = v.BlockedBy
-			si.Error = v.Error
-			si.CordonedPrev = v.CordonedPrev
-		}
-		ns.Status = si
+	ri := &RequestInfo{Present: true}
+	var v struct {
+		ID    string `json:"id"`
+		By    string `json:"by"`
+		Force bool   `json:"force"`
 	}
-	return ns
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		ri.ParseError = "unparseable reboot-request"
+		// force defaults to false: never assume force from a corrupt
+		// annotation (3.3.3).
+	} else {
+		ri.ID, ri.By, ri.Force = v.ID, v.By, v.Force
+	}
+	return ri
+}
+
+func parseExec(annotations map[string]string) *ExecInfo {
+	raw, ok := annotations[AnnExec]
+	if !ok {
+		return nil
+	}
+	ei := &ExecInfo{Present: true}
+	var v struct {
+		IssuedAt       string  `json:"issuedAt"`
+		BootID         string  `json:"bootId"`
+		Attempt        int     `json:"attempt"`
+		ExecutorPodUID string  `json:"executorPodUID"`
+		ConfirmedAt    *string `json:"confirmedAt"`
+	}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil || v.IssuedAt == "" {
+		ei.ParseError = "unparseable reboot-exec"
+		return ei
+	}
+	t, err := time.Parse(time.RFC3339, v.IssuedAt)
+	if err != nil {
+		ei.ParseError = "bad issuedAt"
+		return ei
+	}
+	ei.IssuedAt = t
+	ei.BootID = v.BootID
+	ei.Attempt = v.Attempt
+	ei.ExecutorPodUID = v.ExecutorPodUID
+	if v.ConfirmedAt != nil {
+		if t, err := time.Parse(time.RFC3339, *v.ConfirmedAt); err == nil {
+			ei.ConfirmedAt = &t
+		}
+	}
+	return ei
+}
+
+func parseStatus(annotations map[string]string) *StatusInfo {
+	raw, ok := annotations[AnnStatus]
+	if !ok {
+		return nil
+	}
+	si := &StatusInfo{Present: true}
+	var v struct {
+		BlockedBy    []string `json:"blockedBy"`
+		Error        string   `json:"error"`
+		CordonedPrev *bool    `json:"cordonedPrev"`
+	}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		si.ParseError = "unparseable reboot-status"
+		// fields render as absent; cordonedPrev is UNREADABLE, which
+		// callers must treat as "do not uncordon" (3.3.2).
+	} else {
+		si.BlockedBy = v.BlockedBy
+		si.Error = v.Error
+		si.CordonedPrev = v.CordonedPrev
+	}
+	return si
 }
 
 // --- Serialization -------------------------------------------------------

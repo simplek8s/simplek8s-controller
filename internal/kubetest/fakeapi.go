@@ -281,87 +281,154 @@ func (f *FakeAPI) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.mu.Unlock()
-	path := strings.TrimPrefix(r.URL.Path, "/")
+	f.route(w, r)
+}
 
+func (f *FakeAPI) route(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/")
 	switch {
 	case path == "api/v1/nodes" && r.Method == http.MethodGet:
 		f.listNodes(w, r)
-	case strings.HasPrefix(path, "api/v1/nodes/") && r.Method == http.MethodGet:
-		name := strings.TrimPrefix(path, "api/v1/nodes/")
-		if n, ok := f.nodes[name]; ok {
-			writeJSON(w, n)
-		} else {
-			httpError(w, 404, "NotFound", "node "+name)
-		}
-	case strings.HasPrefix(path, "api/v1/nodes/") && r.Method == http.MethodPatch:
-		f.patchNode(w, r, strings.TrimPrefix(path, "api/v1/nodes/"))
+	case strings.HasPrefix(path, "api/v1/nodes/"):
+		f.routeNode(w, r, path)
 	case path == "api/v1/pods" && r.Method == http.MethodGet:
 		f.listPods(w)
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.HasSuffix(path, "/eviction"):
+	case strings.HasPrefix(path, "api/v1/namespaces/"):
+		f.routeNamespace(w, r, path)
+	case path == "apis/policy/v1/poddisruptionbudgets" && r.Method == http.MethodGet:
+		f.listPDBs(w)
+	case strings.HasPrefix(path, "apis/coordination.k8s.io/v1/namespaces/"):
+		f.routeLease(w, r, path)
+	default:
+		f.notFound(w, r)
+	}
+}
+
+func (f *FakeAPI) routeNode(w http.ResponseWriter, r *http.Request, path string) {
+	name := strings.TrimPrefix(path, "api/v1/nodes/")
+	switch r.Method {
+	case http.MethodGet:
+		f.getNode(w, name)
+	case http.MethodPatch:
+		f.patchNode(w, r, name)
+	default:
+		f.notFound(w, r)
+	}
+}
+
+func (f *FakeAPI) routeNamespace(w http.ResponseWriter, r *http.Request, path string) {
+	if strings.HasSuffix(path, "/eviction") {
 		f.evict(w, r, path)
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.Contains(path, "/pods/") && r.Method == http.MethodDelete:
-		// Note: f.mu is already held by handle; delete inline.
-		parts := strings.Split(strings.TrimPrefix(path, "api/v1/namespaces/"), "/")
-		if len(parts) == 3 && parts[1] == "pods" {
-			out := f.pods[:0]
-			for _, p := range f.pods {
-				if p.Namespace != parts[0] || p.Name != parts[2] {
-					out = append(out, p)
-				}
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		if strings.Contains(path, "/configmaps/") {
+			f.getConfigMap(w, path)
+			return
+		}
+	case http.MethodPost:
+		if strings.HasSuffix(path, "/configmaps") {
+			f.createConfigMap(w, r, path)
+			return
+		}
+		if strings.HasSuffix(path, "/events") {
+			f.createEvent(w, r, path)
+			return
+		}
+	case http.MethodPut:
+		if strings.Contains(path, "/configmaps/") {
+			f.updateConfigMap(w, r, path)
+			return
+		}
+	case http.MethodDelete:
+		if strings.Contains(path, "/pods/") {
+			f.deletePod(w, path)
+			return
+		}
+		if strings.Contains(path, "/configmaps/") {
+			f.deleteConfigMap(w, path)
+			return
+		}
+	}
+	f.notFound(w, r)
+}
+
+func (f *FakeAPI) routeLease(w http.ResponseWriter, r *http.Request, path string) {
+	switch r.Method {
+	case http.MethodGet:
+		f.getLease(w, path)
+	case http.MethodPost:
+		f.createLease(w, r, path)
+	case http.MethodPut:
+		f.updateLease(w, r, path)
+	default:
+		f.notFound(w, r)
+	}
+}
+
+func (f *FakeAPI) notFound(w http.ResponseWriter, r *http.Request) {
+	httpError(w, 404, "NotFound", "fake: no handler for "+r.Method+" "+r.URL.Path)
+}
+
+func (f *FakeAPI) getNode(w http.ResponseWriter, name string) {
+	if n, ok := f.nodes[name]; ok {
+		writeJSON(w, n)
+	} else {
+		httpError(w, 404, "NotFound", "node "+name)
+	}
+}
+
+func (f *FakeAPI) getConfigMap(w http.ResponseWriter, path string) {
+	parts := strings.Split(strings.TrimPrefix(path, "api/v1/namespaces/"), "/")
+	if len(parts) == 3 && parts[1] == "configmaps" {
+		if cm, ok := f.configmaps[parts[0]+"/"+parts[2]]; ok {
+			writeJSON(w, map[string]any{
+				"metadata": map[string]any{
+					"name":            parts[2],
+					"namespace":       parts[0],
+					"resourceVersion": strconv.Itoa(cm.rv),
+				},
+				"data": cm.data,
+			})
+		} else {
+			httpError(w, 404, "NotFound", "configmap "+parts[2])
+		}
+	} else {
+		httpError(w, 404, "NotFound", path)
+	}
+}
+
+func (f *FakeAPI) deletePod(w http.ResponseWriter, path string) {
+	// Note: f.mu is already held by handle; delete inline.
+	parts := strings.Split(strings.TrimPrefix(path, "api/v1/namespaces/"), "/")
+	if len(parts) == 3 && parts[1] == "pods" {
+		out := f.pods[:0]
+		for _, p := range f.pods {
+			if p.Namespace != parts[0] || p.Name != parts[2] {
+				out = append(out, p)
 			}
-			f.pods = out
+		}
+		f.pods = out
+		w.WriteHeader(200)
+		writeJSON(w, map[string]any{"status": "Success"})
+	} else {
+		httpError(w, 404, "NotFound", path)
+	}
+}
+
+func (f *FakeAPI) deleteConfigMap(w http.ResponseWriter, path string) {
+	parts := strings.Split(strings.TrimPrefix(path, "api/v1/namespaces/"), "/")
+	if len(parts) == 3 && parts[1] == "configmaps" {
+		if _, ok := f.configmaps[parts[0]+"/"+parts[2]]; ok {
+			delete(f.configmaps, parts[0]+"/"+parts[2])
 			w.WriteHeader(200)
 			writeJSON(w, map[string]any{"status": "Success"})
 		} else {
 			httpError(w, 404, "NotFound", path)
 		}
-	case path == "apis/policy/v1/poddisruptionbudgets" && r.Method == http.MethodGet:
-		f.listPDBs(w)
-	case strings.HasPrefix(path, "apis/coordination.k8s.io/v1/namespaces/") && r.Method == http.MethodGet:
-		f.getLease(w, path)
-	case strings.HasPrefix(path, "apis/coordination.k8s.io/v1/namespaces/") && r.Method == http.MethodPost:
-		f.createLease(w, r, path)
-	case strings.HasPrefix(path, "apis/coordination.k8s.io/v1/namespaces/") && r.Method == http.MethodPut:
-		f.updateLease(w, r, path)
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.Contains(path, "/configmaps/") && r.Method == http.MethodGet:
-		parts := strings.Split(strings.TrimPrefix(path, "api/v1/namespaces/"), "/")
-		if len(parts) == 3 && parts[1] == "configmaps" {
-			if cm, ok := f.configmaps[parts[0]+"/"+parts[2]]; ok {
-				writeJSON(w, map[string]any{
-					"metadata": map[string]any{
-						"name":            parts[2],
-						"namespace":       parts[0],
-						"resourceVersion": strconv.Itoa(cm.rv),
-					},
-					"data": cm.data,
-				})
-			} else {
-				httpError(w, 404, "NotFound", "configmap "+parts[2])
-			}
-		} else {
-			httpError(w, 404, "NotFound", path)
-		}
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.HasSuffix(path, "/configmaps") && r.Method == http.MethodPost:
-		f.createConfigMap(w, r, path)
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.Contains(path, "/configmaps/") && r.Method == http.MethodPut:
-		f.updateConfigMap(w, r, path)
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.Contains(path, "/configmaps/") && r.Method == http.MethodDelete:
-		parts := strings.Split(strings.TrimPrefix(path, "api/v1/namespaces/"), "/")
-		if len(parts) == 3 && parts[1] == "configmaps" {
-			if _, ok := f.configmaps[parts[0]+"/"+parts[2]]; ok {
-				delete(f.configmaps, parts[0]+"/"+parts[2])
-				w.WriteHeader(200)
-				writeJSON(w, map[string]any{"status": "Success"})
-			} else {
-				httpError(w, 404, "NotFound", path)
-			}
-		} else {
-			httpError(w, 404, "NotFound", path)
-		}
-	case strings.HasPrefix(path, "api/v1/namespaces/") && strings.HasSuffix(path, "/events") && r.Method == http.MethodPost:
-		f.createEvent(w, r, path)
-	default:
-		httpError(w, 404, "NotFound", "fake: no handler for "+r.Method+" "+r.URL.Path)
+	} else {
+		httpError(w, 404, "NotFound", path)
 	}
 }
 

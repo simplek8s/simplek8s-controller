@@ -128,44 +128,26 @@ func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRe
 	}
 	stored := kernelStoredName(req.Version, req.Arch)
 	storedPath := filepath.Join(partRoot, dir, stored)
+	if done, err := stageAlreadyDeployed(partRoot, storedPath, req); err != nil {
+		return err
+	} else if done {
+		log.Debug("update: release already deployed, skipping payload sync", "version", req.Version, "stored", stored)
+		if req.DryRun || req.NoRepoint {
+			return nil
+		}
+		target := "/" + filepath.Join(dir, stored)
+		if GetBootloaderDefault(req.Bootloader, partRoot) == target {
+			return nil
+		}
+		return setStagedDefault(req, partRoot, dir, stored, log)
+	}
 	log.Debug("update: staging release", "version", req.Version, "stored", stored)
 
-	// 1. download the release image and verify its sha256 (verified index).
-	artifact := req.ArtifactFile
-	if artifact == "" {
-		artifact = ImageArtifactName(req.Version, req.Arch)
-	}
-	artPath := filepath.Join(workDir, artifact)
-	url := strings.TrimSuffix(req.RepoBase, "/") + "/" + artifact
-	if err := downloadAndVerify(ctx, c, url, req.Checksum, artPath); err != nil {
-		os.Remove(artPath)
-		log.Warn("update: image download/verify failed", "version", req.Version, "artifact", artifact, "err", err)
-		return fmt.Errorf("download %s: %w", artifact, err)
-	}
-	var dlBytes int64
-	if st, serr := os.Stat(artPath); serr == nil {
-		dlBytes = st.Size()
-	}
-	log.Info("update: release image downloaded", "version", req.Version, "artifact", artifact, "bytes", dlBytes)
-	defer os.Remove(artPath)
-
-	// 2. extract the kernel + managed boot payload from the image.
-	img, err := extractImage(artPath, workDir, req.Version, req.Arch)
+	img, cleanup, err := downloadAndExtractRelease(ctx, c, log, req, stored, workDir)
 	if err != nil {
-		os.RemoveAll(filepath.Join(workDir, "extracted"))
-		log.Warn("update: image extract failed", "version", req.Version, "artifact", artifact, "err", err)
-		return fmt.Errorf("extract %s: %w", artifact, err)
+		return err
 	}
-	defer os.RemoveAll(filepath.Join(workDir, "extracted"))
-	log.Debug("update: kernel extracted", "version", req.Version, "stored", stored, "bytes", img.KernelSize)
-	if len(img.Files) > 0 {
-		log.Debug("update: boot payload extracted", "version", req.Version, "files", len(img.Files))
-	}
-
-	payloadSize := img.KernelSize
-	for _, f := range img.Files {
-		payloadSize += f.Size
-	}
+	defer cleanup()
 
 	// 3. dry run: exact plan, zero partition writes (the download +
 	// extract above went to scratch, off-partition).
@@ -175,73 +157,29 @@ func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRe
 
 	protected := protectedSet(req, partRoot)
 
-	// Track purge deletions for the bootloader prune below (§3.9).
-	var purged []string
-	purge := func(names []string) error {
-		if err := applyPurge(partRoot, dir, names); err != nil {
-			return err
-		}
-		purged = append(purged, names...)
-		return nil
-	}
-
 	// 4. capacity pre-check BEFORE any partition write (PLAN.md §3.17):
 	// make room for the kernel plus all managed payload files by purging
 	// the oldest unprotected kernels.
-	_, free, _, err := PathInfo(partRoot)
-	if err != nil {
+	if err := ensureStagingCapacity(partRoot, dir, req.Arch, req.Version, protected, totalPayloadSize(img)); err != nil {
 		return err
 	}
-	need := uint64(payloadSize)
-	if free < need {
-		entries, lerr := listKernels(partRoot, dir)
-		if lerr != nil {
-			return lerr
-		}
-		toDelete := planPurge(ownFlavorEntries(entries, req.Arch), protected, 0, free, need)
-		if err := purge(toDelete); err != nil {
-			return err
-		}
-		if _, free, _, err = PathInfo(partRoot); err != nil {
-			return err
-		}
-		if free < need {
-			return fmt.Errorf("not enough space on boot partition for release %s: free %d, need %d", req.Version, free, need)
-		}
-	}
 
-	// 5. write the kernel.
-	if err := os.MkdirAll(filepath.Join(partRoot, dir), 0755); err != nil {
+	// 5. Invalidate the deployed marker before the first partition write:
+	// a partial/failed stage must never look synced.
+	if err := invalidateDeployedMarker(partRoot); err != nil {
 		return err
 	}
-	if err := copyFile(img.KernelPath, storedPath); err != nil {
-		return fmt.Errorf("write %s: %w", stored, err)
-	}
-	log.Debug("update: kernel written to boot partition", "version", req.Version, "stored", stored)
 
-	// 5b. write the managed boot payload files (only those present in the
-	// release image; fixed names, no firmware/microcode versioning).
-	for _, f := range img.Files {
-		dst := filepath.Join(partRoot, filepath.FromSlash(f.Rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-			return fmt.Errorf("mkdir %s: %w", f.Rel, err)
-		}
-		if err := copyFile(f.Src, dst); err != nil {
-			return fmt.Errorf("write %s: %w", f.Rel, err)
-		}
-		log.Debug("update: boot payload file written", "version", req.Version, "file", f.Rel, "bytes", f.Size)
+	// 5a/5b. write the kernel and the managed boot payload files (only
+	// those present in the release image; fixed names, no
+	// firmware/microcode versioning).
+	if err := writeStagedPayload(partRoot, dir, stored, storedPath, img, log, req.Version); err != nil {
+		return err
 	}
 
-	// 6. point the bootloader default at the new kernel. The path is rooted
-	// at the boot-partition mount point (leading "/"), matching the
-	// reference syslinux/rpi layout. NoRepoint (CLI
-	// `--next-kernel=false`) stages the files and stops here.
-	if req.NoRepoint {
-		log.Debug("update: leaving bootloader default untouched", "version", req.Version, "stored", stored)
-	} else if err := SetBootloaderDefault(req.Bootloader, partRoot, "/"+filepath.Join(dir, stored), "/"); err != nil {
-		return fmt.Errorf("bootloader: %w", err)
-	} else {
-		log.Debug("update: bootloader default updated", "version", req.Version, "target", "/"+filepath.Join(dir, stored))
+	// 6. point the bootloader default at the new kernel.
+	if err := setStagedDefault(req, partRoot, dir, stored, log); err != nil {
+		return err
 	}
 
 	// 7. retention purge: keep the newest `preserve`, enforce the usage cap.
@@ -254,6 +192,142 @@ func stagePartition(ctx context.Context, c *http.Client, log Logger, req StageRe
 	if _, err := purgeAndPrune(log, partRoot, dir, req.Arch, req.Preserve, req.MaxPercentUsage, protected); err != nil {
 		return err
 	}
+
+	if err := writeDeployedMarker(partRoot, req); err != nil {
+		return fmt.Errorf("write deployed marker: %w", err)
+	}
+	return nil
+}
+
+// stageAlreadyDeployed reports whether the deployed marker matches req and
+// the stored kernel is present (skip without network).
+func stageAlreadyDeployed(partRoot, storedPath string, req StageRequest) (bool, error) {
+	sum, err := readDeployedChecksum(partRoot)
+	if err != nil {
+		return false, fmt.Errorf("read deployed marker: %w", err)
+	}
+	return sum != "" && strings.EqualFold(sum, req.Checksum) && fileExists(storedPath), nil
+}
+
+// downloadAndExtractRelease fetches the release image into workDir, verifies
+// it and extracts the kernel + managed payload. The returned cleanup removes
+// both the artifact and the extracted scratch files.
+func downloadAndExtractRelease(ctx context.Context, c *http.Client, log Logger, req StageRequest, stored, workDir string) (*extractedImage, func(), error) {
+	artifact := req.ArtifactFile
+	if artifact == "" {
+		artifact = ImageArtifactName(req.Version, req.Arch)
+	}
+	artPath := filepath.Join(workDir, artifact)
+	url := strings.TrimSuffix(req.RepoBase, "/") + "/" + artifact
+	if err := downloadAndVerify(ctx, c, url, req.Checksum, artPath); err != nil {
+		os.Remove(artPath)
+		log.Warn("update: image download/verify failed", "version", req.Version, "artifact", artifact, "err", err)
+		return nil, nil, fmt.Errorf("download %s: %w", artifact, err)
+	}
+	var dlBytes int64
+	if st, serr := os.Stat(artPath); serr == nil {
+		dlBytes = st.Size()
+	}
+	log.Info("update: release image downloaded", "version", req.Version, "artifact", artifact, "bytes", dlBytes)
+
+	img, err := extractImage(artPath, workDir, req.Version, req.Arch)
+	if err != nil {
+		os.RemoveAll(filepath.Join(workDir, "extracted"))
+		os.Remove(artPath)
+		log.Warn("update: image extract failed", "version", req.Version, "artifact", artifact, "err", err)
+		return nil, nil, fmt.Errorf("extract %s: %w", artifact, err)
+	}
+	log.Debug("update: kernel extracted", "version", req.Version, "stored", stored, "bytes", img.KernelSize)
+	if len(img.Files) > 0 {
+		log.Debug("update: boot payload extracted", "version", req.Version, "files", len(img.Files))
+	}
+	cleanup := func() {
+		os.RemoveAll(filepath.Join(workDir, "extracted"))
+		os.Remove(artPath)
+	}
+	return img, cleanup, nil
+}
+
+// totalPayloadSize sums the kernel and managed payload file sizes.
+func totalPayloadSize(img *extractedImage) int64 {
+	total := img.KernelSize
+	for _, f := range img.Files {
+		total += f.Size
+	}
+	return total
+}
+
+// ensureStagingCapacity purges the oldest unprotected kernels until the
+// partition can hold payloadSize more bytes.
+func ensureStagingCapacity(partRoot, dir, arch, version string, protected map[string]bool, payloadSize int64) error {
+	_, free, _, err := PathInfo(partRoot)
+	if err != nil {
+		return err
+	}
+	need := uint64(payloadSize)
+	if free < need {
+		entries, lerr := listKernels(partRoot, dir)
+		if lerr != nil {
+			return lerr
+		}
+		toDelete := planPurge(ownFlavorEntries(entries, arch), protected, 0, free, need)
+		if err := applyPurge(partRoot, dir, toDelete); err != nil {
+			return err
+		}
+		if _, free, _, err = PathInfo(partRoot); err != nil {
+			return err
+		}
+		if free < need {
+			return fmt.Errorf("not enough space on boot partition for release %s: free %d, need %d", version, free, need)
+		}
+	}
+	return nil
+}
+
+// invalidateDeployedMarker removes the marker before the first partition
+// write so a partial/failed stage never looks synced.
+func invalidateDeployedMarker(partRoot string) error {
+	if err := os.Remove(deployedMarkerPath(partRoot)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove deployed marker: %w", err)
+	}
+	return nil
+}
+
+// writeStagedPayload copies the kernel and managed payload files onto the
+// partition.
+func writeStagedPayload(partRoot, dir, stored, storedPath string, img *extractedImage, log Logger, version string) error {
+	if err := os.MkdirAll(filepath.Join(partRoot, dir), 0755); err != nil {
+		return err
+	}
+	if err := copyFile(img.KernelPath, storedPath); err != nil {
+		return fmt.Errorf("write %s: %w", stored, err)
+	}
+	log.Debug("update: kernel written to boot partition", "version", version, "stored", stored)
+	for _, f := range img.Files {
+		dst := filepath.Join(partRoot, filepath.FromSlash(f.Rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", f.Rel, err)
+		}
+		if err := copyFile(f.Src, dst); err != nil {
+			return fmt.Errorf("write %s: %w", f.Rel, err)
+		}
+		log.Debug("update: boot payload file written", "version", version, "file", f.Rel, "bytes", f.Size)
+	}
+	return nil
+}
+
+// setStagedDefault points the bootloader default at the staged kernel
+// unless NoRepoint was requested.
+func setStagedDefault(req StageRequest, partRoot, dir, stored string, log Logger) error {
+	target := "/" + filepath.Join(dir, stored)
+	if req.NoRepoint {
+		log.Debug("update: leaving bootloader default untouched", "version", req.Version, "stored", stored)
+		return nil
+	}
+	if err := SetBootloaderDefault(req.Bootloader, partRoot, target, "/"); err != nil {
+		return fmt.Errorf("bootloader: %w", err)
+	}
+	log.Debug("update: bootloader default updated", "version", req.Version, "target", target)
 	return nil
 }
 

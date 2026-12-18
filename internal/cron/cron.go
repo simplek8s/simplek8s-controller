@@ -121,20 +121,33 @@ func parseAt(spec string) (Schedule, error) {
 	case "@every_minute":
 		return mustFields(spec, fields, "* * * * *")
 	case "@every_second":
-		if len(fields) != 1 {
-			return Schedule{}, fmt.Errorf("cron: %q takes no argument", fields[0])
-		}
-		return Schedule{spec: spec, every: time.Second}, nil
+		return parseEverySecond(spec, fields)
 	case "@every":
-		if len(fields) != 2 {
-			return Schedule{}, fmt.Errorf("cron: want \"@every <duration>\", got %q", spec)
-		}
-		d, err := time.ParseDuration(fields[1])
-		if err != nil || d <= 0 {
-			return Schedule{}, fmt.Errorf("cron: bad @every duration %q", fields[1])
-		}
-		return Schedule{spec: spec, every: d}, nil
+		return parseEvery(spec, fields)
+	default:
+		return parseAtSecondsOrUnknown(spec, fields)
 	}
+}
+
+func parseEverySecond(spec string, fields []string) (Schedule, error) {
+	if len(fields) != 1 {
+		return Schedule{}, fmt.Errorf("cron: %q takes no argument", fields[0])
+	}
+	return Schedule{spec: spec, every: time.Second}, nil
+}
+
+func parseEvery(spec string, fields []string) (Schedule, error) {
+	if len(fields) != 2 {
+		return Schedule{}, fmt.Errorf("cron: want \"@every <duration>\", got %q", spec)
+	}
+	d, err := time.ParseDuration(fields[1])
+	if err != nil || d <= 0 {
+		return Schedule{}, fmt.Errorf("cron: bad @every duration %q", fields[1])
+	}
+	return Schedule{spec: spec, every: d}, nil
+}
+
+func parseAtSecondsOrUnknown(spec string, fields []string) (Schedule, error) {
 	// Vixie numeric form: @<seconds>.
 	if len(fields) == 1 {
 		if n, err := strconv.Atoi(strings.TrimPrefix(fields[0], "@")); err == nil {
@@ -173,42 +186,13 @@ func parseField(field string, min, max int, names map[string]int) ([]int, error)
 		if item == "" {
 			return nil, fmt.Errorf("%q: empty list element", field)
 		}
-		base, step := item, 1
-		if i := strings.Index(item, "/"); i >= 0 {
-			base, step = item[:i], 0
-			n, err := strconv.Atoi(item[i+1:])
-			if err != nil || n <= 0 {
-				return nil, fmt.Errorf("%q: bad step", item)
-			}
-			step = n
+		base, step, err := splitFieldStep(item)
+		if err != nil {
+			return nil, err
 		}
-		lo, hi := 0, 0
-		switch {
-		case base == "*":
-			lo, hi = min, max
-		case strings.Contains(base, "-"):
-			parts := strings.SplitN(base, "-", 2)
-			var err error
-			if lo, err = parseValue(parts[0], min, max, names); err != nil {
-				return nil, fmt.Errorf("%q: %w", item, err)
-			}
-			if hi, err = parseValue(parts[1], min, max, names); err != nil {
-				return nil, fmt.Errorf("%q: %w", item, err)
-			}
-			if lo > hi {
-				return nil, fmt.Errorf("%q: range start after end", item)
-			}
-		default:
-			// A bare "a/n" step base is not Vixie — only "*" and
-			// "a-b" take steps.
-			if strings.Contains(item, "/") {
-				return nil, fmt.Errorf("%q: steps need '*' or a range", item)
-			}
-			var err error
-			if lo, err = parseValue(base, min, max, names); err != nil {
-				return nil, fmt.Errorf("%q: %w", item, err)
-			}
-			hi = lo
+		lo, hi, err := fieldBounds(base, item, min, max, names)
+		if err != nil {
+			return nil, err
 		}
 		for v := lo; v <= hi; v += step {
 			present[v] = true
@@ -223,12 +207,61 @@ func parseField(field string, min, max int, names map[string]int) ([]int, error)
 	}
 	// Insertion order above is ascending except for mixed lists
 	// ("8,1-3"); sort for the day scan. Sizes are tiny.
+	sortInts(out)
+	return out, nil
+}
+
+// splitFieldStep splits an optional "/step" suffix from one list item.
+func splitFieldStep(item string) (base string, step int, err error) {
+	if i := strings.Index(item, "/"); i >= 0 {
+		n, err := strconv.Atoi(item[i+1:])
+		if err != nil || n <= 0 {
+			return "", 0, fmt.Errorf("%q: bad step", item)
+		}
+		return item[:i], n, nil
+	}
+	return item, 1, nil
+}
+
+// fieldBounds resolves the inclusive [lo, hi] range for one list item.
+func fieldBounds(base, item string, min, max int, names map[string]int) (int, int, error) {
+	switch {
+	case base == "*":
+		return min, max, nil
+	case strings.Contains(base, "-"):
+		parts := strings.SplitN(base, "-", 2)
+		lo, err := parseValue(parts[0], min, max, names)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%q: %w", item, err)
+		}
+		hi, err := parseValue(parts[1], min, max, names)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%q: %w", item, err)
+		}
+		if lo > hi {
+			return 0, 0, fmt.Errorf("%q: range start after end", item)
+		}
+		return lo, hi, nil
+	default:
+		// A bare "a/n" step base is not Vixie — only "*" and
+		// "a-b" take steps.
+		if strings.Contains(item, "/") {
+			return 0, 0, fmt.Errorf("%q: steps need '*' or a range", item)
+		}
+		lo, err := parseValue(base, min, max, names)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%q: %w", item, err)
+		}
+		return lo, lo, nil
+	}
+}
+
+func sortInts(out []int) {
 	for i := 1; i < len(out); i++ {
 		for j := i; j > 0 && out[j] < out[j-1]; j-- {
 			out[j], out[j-1] = out[j-1], out[j]
 		}
 	}
-	return out, nil
 }
 
 // parseValue parses one numeric or named field value.

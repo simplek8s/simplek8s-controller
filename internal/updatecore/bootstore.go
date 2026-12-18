@@ -173,6 +173,17 @@ func (s *PhysicalStore) Kernels(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// Deployed reports the verified image checksum recorded by the last
+// complete payload sync on the boot partition ("" when absent/malformed).
+func (s *PhysicalStore) Deployed(ctx context.Context) (string, error) {
+	mnt, cleanup, err := s.mountedBoot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	return readDeployedChecksum(mnt)
+}
+
 // Stage stages one release onto this node's boot partition,
 // holding the shared exclusion lock (PLAN-M6 §3.6): contention skips
 // with ErrBootBusy (the caller's error path already rate-limits).

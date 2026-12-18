@@ -166,7 +166,14 @@ func TestCryptSalt(t *testing.T) {
 	}
 }
 
-func TestCollectInstallSSHKeys(t *testing.T) {
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollectInstallSSHKeysFlags(t *testing.T) {
 	const k1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc user@h"
 	const k2 = "ssh-rsa AAAAB3x== other@h"
 
@@ -186,30 +193,39 @@ func TestCollectInstallSSHKeys(t *testing.T) {
 	if _, err := collectInstallSSHKeys([]string{"  "}, ""); err == nil {
 		t.Fatal("blank flag must fail")
 	}
-	// File: blank lines ignored, bad line reported with its number.
+}
+
+func TestCollectInstallSSHKeysFile(t *testing.T) {
+	const k1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc user@h"
+	const k2 = "ssh-rsa AAAAB3x== other@h"
+
+	// File: blank lines ignored.
 	dir := t.TempDir()
 	file := filepath.Join(dir, "keys")
-	if err := os.WriteFile(file, []byte(k1+"\n\n"+k2+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err = collectInstallSSHKeys(nil, file)
+	writeTestFile(t, file, k1+"\n\n"+k2+"\n")
+	got, err := collectInstallSSHKeys(nil, file)
 	if err != nil || len(got) != 2 || got[0] != k1 || got[1] != k2 {
 		t.Fatalf("file = %v,%v", got, err)
-	}
-	bad := filepath.Join(dir, "bad")
-	if err := os.WriteFile(bad, []byte(k1+"\nnot-a-key\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := collectInstallSSHKeys(nil, bad); err == nil || !strings.Contains(err.Error(), "line 2") {
-		t.Fatalf("bad file err = %v, want line 2", err)
-	}
-	if _, err := collectInstallSSHKeys(nil, filepath.Join(dir, "missing")); err == nil {
-		t.Fatal("missing file must fail")
 	}
 	// File first, then flags.
 	got, err = collectInstallSSHKeys([]string{k2}, file)
 	if err != nil || len(got) != 3 || got[0] != k1 || got[1] != k2 || got[2] != k2 {
 		t.Fatalf("merged = %v,%v", got, err)
+	}
+}
+
+func TestCollectInstallSSHKeysFileErrors(t *testing.T) {
+	const k1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc user@h"
+
+	// Bad line is reported with its number.
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad")
+	writeTestFile(t, bad, k1+"\nnot-a-key\n")
+	if _, err := collectInstallSSHKeys(nil, bad); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("bad file err = %v, want line 2", err)
+	}
+	if _, err := collectInstallSSHKeys(nil, filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("missing file must fail")
 	}
 }
 

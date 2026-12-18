@@ -60,6 +60,13 @@ Campaign records use the generic test-cluster names (`cp1`, `wk1`,
 - A base image (`golang:1.27`, `alpine:3.20`) being **absent from the
   local docker cache is not a blocker** — the build pulls it.
 
+## Testing
+
+- **`make test` is mandatory** when testing, and it **must be run before
+  declaring any development finished**. It covers more than `go test` and
+  `go vet` (`test-go` with coverage, `test-gocyclo`, `test-misspell`);
+  `go test`/`go vet` alone are not sufficient.
+
 ## Key references
 
 - Per-node boot-intent annotation: `simplek8s.org/next-kernel` (the release

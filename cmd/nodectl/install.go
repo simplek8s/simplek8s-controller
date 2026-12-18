@@ -53,148 +53,189 @@ const (
 // confirmation round-trip).
 const envRootPassword = "NODECTL_ROOT_PASSWORD"
 
+// installOptions holds parsed install CLI flags and positionals.
+type installOptions struct {
+	url, keyring, config, passwordFile, keysFile string
+	assumeYes, dryRun                            bool
+	keysFlags                                    stringList
+	wantTS, device                               string
+}
+
+// installPlan is the resolved install target and verified release.
+type installPlan struct {
+	opts            installOptions
+	target, baseURL string
+	ts, file, sum   string
+	passwordHash    string
+	keys            []string
+}
+
 // runInstall implements `nodectl install [--url] [--keyring PATH]
 // [--yes] [--config FILE] [--password-file FILE] [--ssh-key KEY]...
 // [--ssh-keys-file FILE] [--dry-run] [<ts>] <device>`.
 func runInstall(log *slog.Logger, args []string) int {
+	opts, code, ok := parseInstallArgs(log, args)
+	if !ok {
+		return code
+	}
+	plan, code := prepareInstall(log, opts)
+	if code != exitOK {
+		return code
+	}
+	if plan.opts.dryRun {
+		printInstallDryRun(plan)
+		return exitOK
+	}
+	if code := confirmInstallDestroy(plan.target, plan.opts.assumeYes); code != exitOK {
+		return code
+	}
+	if err := streamImageToDisk(context.Background(), httpClient(), plan.baseURL, plan.file, plan.sum, plan.target); err != nil {
+		log.Error("install failed", "err", err)
+		return exitOperational
+	}
+	p1 := partDevName(plan.target, 1)
+	if code := appendVarPartition(log, plan.target); code != exitOK {
+		return code
+	}
+	if code := writeInstallYAML(log, p1, plan.opts.config, plan.ts, plan.passwordHash, plan.keys); code != exitOK {
+		return code
+	}
+	printInstallSummary(plan.target, plan.ts)
+	return exitOK
+}
+
+func parseInstallArgs(log *slog.Logger, args []string) (installOptions, int, bool) {
+	var opts installOptions
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	var url, keyring, config, keysFile, passwordFile string
-	var assumeYes, dryRun bool
-	var keysFlags stringList
-	fs.StringVar(&url, "url", defaultRepoURL, "release channel (dev|rolling|stable) or custom base URL")
-	fs.StringVar(&keyring, "keyring", "", "custom keyring path (default: embedded; /dev/null skips GPG verification)")
-	fs.BoolVar(&assumeYes, "yes", false, "skip the confirmation countdown (required without a terminal)")
-	fs.StringVar(&config, "config", "", "install FILE as simplek8s.yaml (default: prompt root password, mounts-only yaml)")
-	fs.StringVar(&passwordFile, "password-file", "", "read the root password from FILE (trailing newline ignored; or set $NODECTL_ROOT_PASSWORD)")
-	fs.Var(&keysFlags, "ssh-key", "root SSH public key (repeatable, one key per flag)")
-	fs.StringVar(&keysFile, "ssh-keys-file", "", "file with root SSH public keys, one per line (blank lines ignored)")
-	fs.BoolVar(&dryRun, "dry-run", false, "print the plan; download and touch nothing")
+	fs.StringVar(&opts.url, "url", defaultRepoURL, "release channel (dev|rolling|stable) or custom base URL")
+	fs.StringVar(&opts.keyring, "keyring", "", "custom keyring path (default: embedded; /dev/null skips GPG verification)")
+	fs.BoolVar(&opts.assumeYes, "yes", false, "skip the confirmation countdown (required without a terminal)")
+	fs.StringVar(&opts.config, "config", "", "install FILE as simplek8s.yaml (default: prompt root password, mounts-only yaml)")
+	fs.StringVar(&opts.passwordFile, "password-file", "", "read the root password from FILE (trailing newline ignored; or set $NODECTL_ROOT_PASSWORD)")
+	fs.Var(&opts.keysFlags, "ssh-key", "root SSH public key (repeatable, one key per flag)")
+	fs.StringVar(&opts.keysFile, "ssh-keys-file", "", "file with root SSH public keys, one per line (blank lines ignored)")
+	fs.BoolVar(&opts.dryRun, "dry-run", false, "print the plan; download and touch nothing")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
-			return exitOK
+			return opts, exitOK, false
 		}
-		return exitMisuse
+		return opts, exitMisuse, false
 	}
-	var wantTS, device string
 	switch fs.NArg() {
 	case 1:
-		device = fs.Arg(0)
+		opts.device = fs.Arg(0)
 	case 2:
-		wantTS, device = fs.Arg(0), fs.Arg(1)
+		opts.wantTS, opts.device = fs.Arg(0), fs.Arg(1)
 	default:
 		subcommandUsage(fs, "Usage: nodectl install [flags] [<ts>] <device> (flags before the ts)")
-		return exitMisuse
+		return opts, exitMisuse, false
 	}
-	if config != "" {
-		if st, err := os.Stat(config); err != nil || st.IsDir() {
-			log.Error("--config file not found", "file", config)
+	if code := validateInstallOptions(log, opts); code != exitOK {
+		return opts, code, false
+	}
+	return opts, exitOK, true
+}
+
+func validateInstallOptions(log *slog.Logger, opts installOptions) int {
+	if opts.config != "" {
+		if st, err := os.Stat(opts.config); err != nil || st.IsDir() {
+			log.Error("--config file not found", "file", opts.config)
 			return exitMisuse
 		}
-		if len(keysFlags) > 0 || keysFile != "" {
+		if len(opts.keysFlags) > 0 || opts.keysFile != "" {
 			log.Error("--ssh-key/--ssh-keys-file cannot be combined with --config (the file is installed verbatim)")
 			return exitMisuse
 		}
-		if passwordFile != "" || os.Getenv(envRootPassword) != "" {
+		if opts.passwordFile != "" || os.Getenv(envRootPassword) != "" {
 			log.Error("--password-file/$NODECTL_ROOT_PASSWORD cannot be combined with --config (put password_hash in the file instead)")
 			return exitMisuse
 		}
 	}
-	if passwordFile != "" {
-		if st, err := os.Stat(passwordFile); err != nil || st.IsDir() {
-			log.Error("--password-file not found", "file", passwordFile)
+	if opts.passwordFile != "" {
+		if st, err := os.Stat(opts.passwordFile); err != nil || st.IsDir() {
+			log.Error("--password-file not found", "file", opts.passwordFile)
 			return exitMisuse
 		}
 	}
-	keys, err := collectInstallSSHKeys([]string(keysFlags), keysFile)
+	return exitOK
+}
+
+func prepareInstall(log *slog.Logger, opts installOptions) (installPlan, int) {
+	plan := installPlan{opts: opts}
+	keys, err := collectInstallSSHKeys([]string(opts.keysFlags), opts.keysFile)
 	if err != nil {
 		log.Error("invalid SSH keys", "err", err)
-		return exitMisuse
+		return plan, exitMisuse
 	}
+	plan.keys = keys
 	if code := requireRoot(log); code != exitOK {
-		return code
+		return plan, code
 	}
-	target, base, code := validateInstallTarget(log, device)
+	target, base, code := validateInstallTarget(log, opts.device)
 	if code != exitOK {
-		return code
+		return plan, code
 	}
+	plan.target = target
 	if sz, err := installTargetSize(base); err != nil {
 		log.Error("reading target size failed", "err", err)
-		return exitOperational
+		return plan, exitOperational
 	} else if sz < installSizeFloor {
 		log.Error("target too small (need at least 1GiB)", "device", target)
-		return exitMisuse
+		return plan, exitMisuse
 	}
 
-	baseURL := repoBase(url)
+	plan.baseURL = repoBase(opts.url)
 	ctx := context.Background()
-	sums, code := fetchIndex(ctx, log, baseURL, keyring)
+	sums, code := fetchIndex(ctx, log, plan.baseURL, opts.keyring)
 	if code != exitOK {
-		return code
+		return plan, code
 	}
 	model, compatible := deviceTree()
 	flavor, ok := updatecore.InstallFlavor(model, compatible, runtime.GOARCH)
 	if !ok {
 		log.Error("install flavor unresolvable for arch", "goarch", runtime.GOARCH)
-		return exitMisuse
+		return plan, exitMisuse
 	}
-	var ts, file, sum string
-	ts, file, sum, selErr := selectInstallRelease(sums, flavor, wantTS)
+	ts, file, sum, selErr := selectInstallRelease(sums, flavor, opts.wantTS)
 	if selErr != nil {
 		log.Error("install image select failed", "err", selErr)
-		return exitOperational
+		return plan, exitOperational
 	}
+	plan.ts, plan.file, plan.sum = ts, file, sum
 
 	// Root password (M8 D5): --config is authoritative and never
 	// prompts; otherwise --password-file, $NODECTL_ROOT_PASSWORD,
 	// or the tty prompt, in that order, before anything
 	// destructive. --dry-run never prompts nor reads.
-	var passwordHash string
-	if config == "" && !dryRun {
-		hash, code := resolveInstallPassword(log, passwordFile)
+	if opts.config == "" && !opts.dryRun {
+		hash, code := resolveInstallPassword(log, opts.passwordFile)
 		if code != exitOK {
-			return code
+			return plan, code
 		}
-		passwordHash = hash
+		plan.passwordHash = hash
 	}
+	return plan, exitOK
+}
 
-	if dryRun {
-		fmt.Printf("device: %s\nimg: %s (%s)\nlayout: p1 ESP (from IMG), p2 var ext4 (rest of disk)\n", target, ts, file)
-		if config != "" {
-			fmt.Printf("config: %s\n", config)
-		} else {
-			pwSrc := "would prompt root password"
-			switch installPasswordSource(passwordFile) {
-			case "file":
-				pwSrc = "root password from --password-file"
-			case "env":
-				pwSrc = "root password from $" + envRootPassword
-			}
-			if len(keys) > 0 {
-				fmt.Printf("config: minimal (mounts /var, %s, %d ssh key(s))\n", pwSrc, len(keys))
-			} else {
-				fmt.Printf("config: minimal (mounts /var, %s)\n", pwSrc)
-			}
-		}
-		return exitOK
+func printInstallDryRun(plan installPlan) {
+	fmt.Printf("device: %s\nimg: %s (%s)\nlayout: p1 ESP (from IMG), p2 var ext4 (rest of disk)\n", plan.target, plan.ts, plan.file)
+	if plan.opts.config != "" {
+		fmt.Printf("config: %s\n", plan.opts.config)
+		return
 	}
-
-	if code := confirmInstallDestroy(target, assumeYes); code != exitOK {
-		return code
+	pwSrc := "would prompt root password"
+	switch installPasswordSource(plan.opts.passwordFile) {
+	case "file":
+		pwSrc = "root password from --password-file"
+	case "env":
+		pwSrc = "root password from $" + envRootPassword
 	}
-	if err := streamImageToDisk(ctx, httpClient(), baseURL, file, sum, target); err != nil {
-		log.Error("install failed", "err", err)
-		return exitOperational
+	if len(plan.keys) > 0 {
+		fmt.Printf("config: minimal (mounts /var, %s, %d ssh key(s))\n", pwSrc, len(plan.keys))
+	} else {
+		fmt.Printf("config: minimal (mounts /var, %s)\n", pwSrc)
 	}
-	p1 := partDevName(target, 1)
-	if code := appendVarPartition(log, target); code != exitOK {
-		return code
-	}
-	if code := writeInstallYAML(log, p1, config, ts, passwordHash, keys); code != exitOK {
-		return code
-	}
-	printInstallSummary(target, ts)
-	return exitOK
 }
 
 // stringList is a repeatable string flag (one value per
