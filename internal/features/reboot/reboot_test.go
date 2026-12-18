@@ -34,9 +34,11 @@ type harness struct {
 	t        *testing.T
 	fake     *kubetest.FakeAPI
 	cl       *clock
+	eng      *engine.Engine
 	f        *Feature
 	labels   map[string]map[string]string
 	bootID   string
+	bootErr  error
 	reboots  int
 	startErr error
 }
@@ -94,11 +96,12 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.eng = eng
 	h.f = New(eng, Config{
 		NodeName:   "w1",
 		PodUID:     "uid-x",
 		Features:   eng.FeatureConfig,
-		BootIDFunc: func() (string, error) { return h.bootID, nil },
+		BootIDFunc: func() (string, error) { return h.bootID, h.bootErr },
 		StartReboot: func(ctx context.Context) error {
 			h.reboots++
 			return h.startErr

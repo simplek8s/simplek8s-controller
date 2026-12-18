@@ -53,25 +53,28 @@ func TestParseInvalid(t *testing.T) {
 		"@nope",                         // unknown @ name
 		"@",                             // bare @
 		"@0", "@every 0s", "@every -5m", // non-positive periods
-		"@every",          // missing duration
-		"@every 1d",       // Go ParseDuration has no days
-		"@every 2h extra", // trailing argument
-		"@daily extra",    // named takes no argument
-		"0 0 * * ?",       // ? is not Vixie
-		"61 * * * *",      // minute out of range
-		"* 25 * * *",      // hour out of range
-		"0 0 0 * *",       // dom out of range
-		"0 0 32 * *",      // dom out of range
-		"0 0 * 0 *",       // month out of range
-		"0 0 * 13 *",      // month out of range
-		"0 0 * * 8",       // dow out of range
-		"5/15 * * * *",    // bare-value step base is not Vixie
-		"8-5 * * * *",     // range start after end
-		"*/0 * * * *",     // zero step
-		"1,,2 * * * *",    // empty list element
-		"0 0 * foo *",     // unknown month name
-		"* * * * monday",  // full weekday name is not accepted
-		"0 0 1 january *", // full month name is not accepted
+		"@every",              // missing duration
+		"@every 1d",           // Go ParseDuration has no days
+		"@every 2h extra",     // trailing argument
+		"@daily extra",        // named takes no argument
+		"0 0 * * ?",           // ? is not Vixie
+		"61 * * * *",          // minute out of range
+		"* 25 * * *",          // hour out of range
+		"0 0 0 * *",           // dom out of range
+		"0 0 32 * *",          // dom out of range
+		"0 0 * 0 *",           // month out of range
+		"0 0 * 13 *",          // month out of range
+		"0 0 * * 8",           // dow out of range
+		"5/15 * * * *",        // bare-value step base is not Vixie
+		"8-5 * * * *",         // range start after end
+		"*/0 * * * *",         // zero step
+		"1,,2 * * * *",        // empty list element
+		"@every_second extra", // named every-second takes no argument
+		"x-5 * * * *",         // unparseable range start
+		"0 0 * jan-foo *",     // unparseable range end
+		"0 0 * foo *",         // unknown month name
+		"* * * * monday",      // full weekday name is not accepted
+		"0 0 1 january *",     // full month name is not accepted
 	} {
 		if _, err := Parse(spec); err == nil {
 			t.Errorf("Parse(%q) = nil, want error", spec)
