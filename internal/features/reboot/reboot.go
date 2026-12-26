@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplek8s/simplek8s-controller/internal/admission"
 	"github.com/simplek8s/simplek8s-controller/internal/config"
 	"github.com/simplek8s/simplek8s-controller/internal/engine"
 	"github.com/simplek8s/simplek8s-controller/internal/kube"
@@ -32,6 +33,10 @@ type Config struct {
 	// Features returns the current feature config snapshot (the
 	// engine's, or Defaults for standalone tests).
 	Features func() config.Config
+	// PodNamespace and PodSelector identify the controller pods; used
+	// by scheduled reboot-at admission (same check as the HTTP API).
+	PodNamespace string
+	PodSelector  map[string]string
 	// RebootCmd is the command run inside the host PID namespace
 	// (default: nsenter -t 1 -m -u -i -n -p -- reboot).
 	RebootCmd []string
@@ -45,15 +50,17 @@ type Config struct {
 
 // Feature is the v1 reboot feature.
 type Feature struct {
-	kube *kube.Client
-	leas *engine.Leaser
-	cfg  Config
-	log  *slog.Logger
+	kube     *kube.Client
+	leas     *engine.Leaser
+	admitter *admission.Admitter
+	cfg      Config
+	log      *slog.Logger
 
 	mu            sync.Mutex
 	notReadyAfter map[string]time.Time       // node -> NotReady observed after issuedAt
 	denied        map[string]*denyState      // "ns/name" -> PDB-denial backoff
 	notified      map[string]bool            // rate-limited event flags
+	scheduleEvent map[string]string          // node -> last reboot-at event signature
 	prevInflight  map[string]nodestate.State // in-flight nodes last cycle (disappearance detection)
 }
 
@@ -86,13 +93,22 @@ func New(e *engine.Engine, cfg Config) *Feature {
 		cfg.StartReboot = defaultStartReboot(cfg.RebootCmd)
 	}
 	f := &Feature{
-		kube:          e.Kube(),
-		leas:          e.Leaser(),
+		kube: e.Kube(),
+		leas: e.Leaser(),
+		admitter: admission.New(admission.Config{
+			Kube:         e.Kube(),
+			PodNamespace: cfg.PodNamespace,
+			PodSelector:  cfg.PodSelector,
+			Features:     cfg.Features,
+			Now:          cfg.Now,
+			Log:          cfg.Log,
+		}),
 		cfg:           cfg,
 		log:           cfg.Log,
 		notReadyAfter: map[string]time.Time{},
 		denied:        map[string]*denyState{},
 		notified:      map[string]bool{},
+		scheduleEvent: map[string]string{},
 		prevInflight:  map[string]nodestate.State{},
 	}
 	e.Register(f)

@@ -7,19 +7,15 @@
 package api
 
 import (
-	"context"
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/simplek8s/simplek8s-controller/internal/admission"
 	"github.com/simplek8s/simplek8s-controller/internal/config"
 	"github.com/simplek8s/simplek8s-controller/internal/kube"
 	"github.com/simplek8s/simplek8s-controller/internal/nodestate"
@@ -45,8 +41,9 @@ type Config struct {
 
 // Server is the HTTP API.
 type Server struct {
-	cfg   Config
-	token string
+	cfg      Config
+	token    string
+	admitter *admission.Admitter
 }
 
 // New builds the API server. An empty token enables the tokenless mode
@@ -64,7 +61,15 @@ func New(cfg Config, token string) *Server {
 	if cfg.Ready == nil {
 		cfg.Ready = func() bool { return true }
 	}
-	return &Server{cfg: cfg, token: token}
+	admitter := admission.New(admission.Config{
+		Kube:         cfg.Kube,
+		PodNamespace: cfg.PodNamespace,
+		PodSelector:  cfg.PodSelector,
+		Features:     cfg.Features,
+		Now:          cfg.Now,
+		Log:          cfg.Log,
+	})
+	return &Server{cfg: cfg, token: token, admitter: admitter}
 }
 
 // Handler wires the routes with the auth middleware. /livez and /readyz
@@ -205,7 +210,9 @@ func (s *Server) postReboots(w http.ResponseWriter, r *http.Request) {
 	now := s.cfg.Now()
 	resp := RebootResponse{Accepted: []string{}, Rejected: []Rejection{}}
 	for _, name := range targets {
-		if code, reason := s.admit(r.Context(), name, req.Force, req.RequestedBy, now); code != 0 {
+		if code, reason := s.admitter.Admit(r.Context(), name, admission.Options{
+			Force: req.Force, By: req.RequestedBy, Now: now,
+		}); code != 0 {
 			resp.Rejected = append(resp.Rejected, Rejection{Node: name, Code: code, Reason: reason})
 			continue
 		}
@@ -222,117 +229,6 @@ func containsStar(nodes []string) bool {
 		}
 	}
 	return false
-}
-
-// admit runs the per-node admission checks (PLAN 3.9) and writes the
-// atomic admission patch. It returns (0, "") on success, else the
-// admission-check status code and a reason.
-func (s *Server) admit(ctx context.Context, name string, force bool, by string, now time.Time) (int, string) {
-	// NoWindowsConfigured is evaluated first, before the per-node
-	// checks (PLAN.md §3.5): it is global and cheap, so an empty
-	// reboots.windows wins over per-node outcomes (an unknown node
-	// with empty windows gets the 422, not a 404). Forced requests
-	// bypass windows like they bypass PDB.
-	if !force && len(s.cfg.Features().RebootWindows) == 0 {
-		s.cfg.Log.Info("reboot admission rejected: no windows", "node", name)
-		return http.StatusUnprocessableEntity, "NoWindowsConfigured: no reboot windows configured (reboots.windows is empty)"
-	}
-	node, err := s.cfg.Kube.GetNode(ctx, name)
-	if err != nil {
-		if kube.IsNotFound(err) {
-			return http.StatusNotFound, "node not found"
-		}
-		return http.StatusServiceUnavailable, "API server unreachable"
-	}
-	if !node.Ready() {
-		return http.StatusUnprocessableEntity, "node not Ready"
-	}
-	if !s.controllerPodRunning(ctx, node) {
-		return http.StatusUnprocessableEntity, "controller pod not Running on node"
-	}
-	st := nodestate.Parse(node.Metadata.Annotations)
-	if !reRequestable(st) {
-		return http.StatusConflict, "state is not re-requestable: " + describeState(st)
-	}
-	reqID, err := newRequestID(now)
-	if err != nil {
-		return http.StatusInternalServerError, err.Error()
-	}
-	err = nodestate.PatchTransition(ctx, s.cfg.Kube, name, 3, func(n *kube.Node) (map[string]any, bool) {
-		fresh := nodestate.Parse(n.Metadata.Annotations)
-		if !reRequestable(fresh) {
-			return nil, false
-		}
-		return nodestate.AdmissionPatch(n.Metadata.ResourceVersion, now, reqID, by, force), true
-	})
-	if err != nil {
-		if errors.Is(err, nodestate.ErrAbort) || kube.IsConflict(err) {
-			return http.StatusConflict, "state changed during admission"
-		}
-		return http.StatusServiceUnavailable, "API server unreachable"
-	}
-	return 0, ""
-}
-
-// reRequestable: state absent, completed, or failed (PLAN 3.9 check 4).
-// A corrupt reboot-state is never re-requestable (3.3.3).
-func reRequestable(st *nodestate.NodeState) bool {
-	if st.State == nil || !st.State.Present {
-		return true
-	}
-	if st.State.ParseError != "" {
-		return false
-	}
-	return st.State.State == nodestate.Completed || st.State.State == nodestate.Failed
-}
-
-func describeState(st *nodestate.NodeState) string {
-	if st.State.ParseError != "" {
-		return "corrupt"
-	}
-	return string(st.State.State)
-}
-
-// controllerPodRunning implements admission check 3.
-func (s *Server) controllerPodRunning(ctx context.Context, node *kube.Node) bool {
-	pods, err := s.cfg.Kube.ListPods(ctx)
-	if err != nil {
-		return false
-	}
-	for i := range pods {
-		p := &pods[i]
-		if p.Spec.NodeName != node.Metadata.Name {
-			continue
-		}
-		if s.cfg.PodNamespace != "" && p.Metadata.Namespace != s.cfg.PodNamespace {
-			continue
-		}
-		if !labelsMatch(p.Metadata.Labels, s.cfg.PodSelector) {
-			continue
-		}
-		if p.Running() {
-			return true
-		}
-	}
-	return false
-}
-
-func labelsMatch(labels, selector map[string]string) bool {
-	for k, v := range selector {
-		if labels[k] != v {
-			return false
-		}
-	}
-	return true
-}
-
-// newRequestID builds "<RFC3339 UTC>-<6 random hex>" (PLAN 3.3).
-func newRequestID(now time.Time) (string, error) {
-	b := make([]byte, 3)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("api: random: %w", err)
-	}
-	return now.UTC().Format(time.RFC3339) + "-" + hex.EncodeToString(b), nil
 }
 
 // --- GET /api/v1/reboots --------------------------------------------------

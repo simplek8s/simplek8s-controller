@@ -38,6 +38,11 @@ func (f *Feature) runOrchestrator(ctx context.Context) {
 		f.manageNode(ctx, v, pods, now, fc)
 	}
 
+	// Consume due simplek8s.org/reboot-at annotations through the same
+	// admission checks as POST /api/v1/reboots. Runs even when the queue
+	// is paused/held: API admission is independent of queue capacity.
+	f.processScheduledReboots(ctx, nodes, now)
+
 	// Phase 2: admission (queue), from a fresh node list: phase 1 may
 	// have transitioned nodes (freed a slot, recorded a failure).
 	f.runAdmission(ctx, pdbs, pods, now, fc)

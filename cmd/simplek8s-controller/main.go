@@ -105,11 +105,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	controllerSelector := map[string]string{"app": "simplek8s-controller"}
 	reboot.New(e, reboot.Config{
 		NodeName:       nodeName,
 		PodUID:         podUID,
 		EventNamespace: "default",
 		Features:       e.FeatureConfig,
+		PodNamespace:   podNS,
+		PodSelector:    controllerSelector,
 		Log:            log,
 	})
 
@@ -133,7 +136,7 @@ func main() {
 	srv := api.New(api.Config{
 		Kube:         e.Kube(),
 		PodNamespace: podNS,
-		PodSelector:  map[string]string{"app": "simplek8s-controller"},
+		PodSelector:  controllerSelector,
 		Features:     e.FeatureConfig,
 		Log:          log,
 		Ready: func() bool {

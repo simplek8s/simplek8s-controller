@@ -53,15 +53,17 @@ below — canary first, always).
 # boot intent (all nodes)
 kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/next-kernel}{"\n"}{end}'
 
-# reboot state (all nodes)
+# reboot state and pending one-shot schedules (all nodes)
 kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-state}{"\n"}{end}'
 kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-request}{"\n"}{end}'
+kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-at}{"\n"}{end}'
 
 # controller events, all in the "default" namespace (Node is a
 # cluster-scoped subject): reboots (RebootDraining, RebootIssued,
 # RebootCommandIssued, RebootCompleted, RebootFailed, PDBBlocked,
 # DrainSkippedNodeBound, QueuePaused, QueueHeldNotReady,
-# CorruptRebootState, NodeDisappeared, UncordonBlocked) and updates
+# CorruptRebootState, NodeDisappeared, UncordonBlocked, RebootAtHeld,
+# RebootAtInvalid) and updates
 # (UpdateAvailable, UpdateStaged, UpdateStagingSkipped, UpdateApplied,
 # UpdateMismatch, UpdateGoalCorrected, UpdateHeldWindow, QueueHeldWindow).
 kubectl -n default get events --sort-by=.metadata.creationTimestamp
@@ -105,6 +107,11 @@ rejoining with a fresh kubelet never loses state:
 
 `cordonedPrev` records whether the node was already cordoned before the
 controller touched it; the controller only uncordons nodes it cordoned.
+
+Separate from this lifecycle state, the one-shot
+`simplek8s.org/reboot-at` annotation schedules a reboot (see
+*With kubectl (`reboot-at`)* below); the controller consumes and
+removes it on admission.
 
 ### Lifecycle
 
@@ -210,7 +217,7 @@ typo never crashes the controller.
 | `updates.url` | `https://dl.simplek8s.org/simplek8s/stable` | release repo (root of `SHA256SUMS` + `SHA256SUMS.gpg`). Overridable per node with the `simplek8s.org/update-url` annotation |
 | `updates.preserve` | `3` | how many released versions are immune to purge on the boot partition after a successful update (the running version is never purged; purge only runs under space pressure) |
 | `updates.max-percent-usage` | `75` | after an update, purge oldest versions until the boot partition usage is at or below this percentage |
-| `reboots.windows` | `[]` | cron-style maintenance windows gating **every** non-forced reboot (M1 API + update-driven). Empty = OFF (non-forced `POST` is rejected with 422). Example: `'["@daily"]'` |
+| `reboots.windows` | `[]` | cron-style maintenance windows gating **every** non-forced reboot (HTTP API, `reboot-at` annotation, update-driven). Empty = OFF (non-forced admission is rejected with 422 / `RebootAtHeld`). Example: `'["@daily"]'` |
 | `reboots.window-grace` | `5m` | how long a reboot window stays open after each schedule occurrence |
 | `updates.windows` | `'["@every 12h"]'` | windows gating the update *work* (checks, downloads, staging). Explicit `[]` turns updates fully off; absent means the 12h default. One check per window occurrence |
 | `updates.window-grace` | `5m` | how long an update window stays open after each schedule occurrence |
@@ -250,8 +257,9 @@ for the automatic reboots):
 Windows are cron-style schedule lists (Vixie syntax, see PLAN.md §3.3)
 plus a grace period, evaluated against the UTC clock; only the *start*
 of work is gated, in-flight work always runs to completion. Defaults:
-`reboots.windows` empty (reboots opt-in — non-forced `POST` without a
-window is rejected), `updates.windows` one check per 12h. An explicit
+`reboots.windows` empty (reboots opt-in — non-forced admission via
+`POST` or `reboot-at` without a window is rejected/held),
+`updates.windows` one check per 12h. An explicit
 `updates.windows: '[]'` turns the update work fully off; `force`
 bypasses the reboot window like it bypasses PDB.
 
@@ -415,7 +423,9 @@ kubectl -n simplek8s create secret generic simplek8s-controller-keyring \
 Then set `updates.url` (or the per-node `update-url` annotation) to the
 custom repo. Absent Secret → the embedded keyring is used.
 
-## Scheduling reboots (API)
+## Scheduling reboots
+
+### With the HTTP API
 
 Plain HTTP on the pod port. No Service exists by design and there is
 no TLS: reach it with `kubectl port-forward` (your own credentials,
@@ -457,6 +467,56 @@ the operator's, left alone); `draining` → **409, not interruptible**
 controller was the one that cordoned** (`cordonedPrev` known absent);
 corrupt state → guaranteed uniform clear, no uncordon. Success is
 `204`.
+
+### With kubectl (`reboot-at`)
+
+Set the `simplek8s.org/reboot-at` annotation on the Nodes you want to
+reboot. The value is an RFC3339 timestamp in UTC, or the literal `now`
+for immediate admission. The leader checks due annotations every cycle
+and, once due, runs the same admission checks as `POST /api/v1/reboots`
+(then removes `reboot-at` in the same conditional patch that writes the
+four lifecycle annotations). `at` is a **no-earlier-than** time, not an
+exact time: non-forced reboots still obey `reboots.windows`, PDBs and the
+queue limits (`reboots.max-concurrent`, one control plane at a time); the
+annotation has no `force` field (`force` remains an HTTP API escape
+hatch). If admission is not possible yet, the annotation stays and a
+rate-limited `RebootAtHeld` Event explains why; an invalid value emits a
+`RebootAtInvalid` warning and is ignored until fixed or removed. Delete
+the annotation before admission to cancel. A Node joining after the
+annotation was applied does not inherit the schedule.
+
+```sh
+# All nodes, immediately (admitted on the next leader cycle)
+kubectl annotate nodes --all --overwrite simplek8s.org/reboot-at=now
+
+# All nodes, at a specific UTC time instead of now
+kubectl annotate nodes --all --overwrite \
+  simplek8s.org/reboot-at=2026-12-27T03:00:00Z
+
+# Only workers (every node without the control-plane role)
+kubectl annotate nodes -l '!node-role.kubernetes.io/control-plane' \
+  --overwrite simplek8s.org/reboot-at=now
+
+# Only nodes carrying a specific label
+kubectl annotate nodes -l 'pool=gpu' --overwrite \
+  simplek8s.org/reboot-at=now
+
+# Only nodes that have not booted their staged next-kernel yet
+# (requires jq; compares next-kernel with the running kernel version)
+kubectl get nodes -o json | jq -r '
+  .items[]
+  | select(.metadata.annotations["simplek8s.org/next-kernel"] != null)
+  | select(.status.nodeInfo.kernelVersion | test("simplek8s-[0-9]+"))
+  | select((.status.nodeInfo.kernelVersion
+             | capture("simplek8s-(?<v>[0-9]+)").v)
+           != .metadata.annotations["simplek8s.org/next-kernel"])
+  | .metadata.name' \
+  | xargs -r kubectl annotate node --overwrite \
+      simplek8s.org/reboot-at=now
+
+# Cancel a pending schedule before it has been admitted
+kubectl annotate nodes --all simplek8s.org/reboot-at-
+```
 
 ## Failure handling, pause/resume, hand repair
 

@@ -98,10 +98,12 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 	}
 	h.eng = eng
 	h.f = New(eng, Config{
-		NodeName:   "w1",
-		PodUID:     "uid-x",
-		Features:   eng.FeatureConfig,
-		BootIDFunc: func() (string, error) { return h.bootID, h.bootErr },
+		NodeName:     "w1",
+		PodUID:       "uid-x",
+		Features:     eng.FeatureConfig,
+		PodNamespace: "default",
+		PodSelector:  map[string]string{"app": "simplek8s-controller"},
+		BootIDFunc:   func() (string, error) { return h.bootID, h.bootErr },
 		StartReboot: func(ctx context.Context) error {
 			h.reboots++
 			return h.startErr
@@ -192,6 +194,15 @@ func (h *harness) pod(ns, name, nodeName string, owners ...string) *kubetest.Pod
 func (h *harness) podLabels(p *kubetest.Pod, l map[string]string) *kubetest.Pod {
 	p.Labels = l
 	return p
+}
+
+// controllerPod registers the controller pod that admission requires on
+// the node for scheduled reboots.
+func (h *harness) controllerPod(node string) {
+	h.fake.AddPod(&kubetest.Pod{
+		Name: "skc-" + node, Namespace: "default", NodeName: node,
+		Phase: "Running", Labels: map[string]string{"app": "simplek8s-controller"},
+	})
 }
 
 func (h *harness) pdb(ns, name string, sel map[string]string, allowed int32) *kubetest.PDB {

@@ -30,7 +30,7 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 > | 1.6 | Shipped (M7: nodectl selfupdate)                                                                                                                                                                                                                                                                                                                                                                                                                       |
 > | 1.7 | Shipped (M8: nodectl install)                                                                                                                                                                                                                                                                                                                                                                                                                          |
 > | 2   | Constraints                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-> | 3   | Design — 3.1 window model · 3.2 config keys · 3.3 cron parser · 3.4 updates rework · 3.5 reboots window gate · 3.6 writer discipline · 3.7 change-triggered reconciliation · 3.8 observability · 3.9 bootloader prune (grub + syslinux legacy) · 3.10 `next-kernel` validation · 3.11 multi-platform build · 3.12 board flavors + device verification (M5) · 3.13 local-node admin CLI (M6) · 3.14 nodectl selfupdate (M7) · 3.15 nodectl install (M8) · 3.16 nodectl wizard (M9) · 3.17 boot payload updates from `.img` (M10) |
+> | 3   | Design — 3.1 window model · 3.2 config keys · 3.3 cron parser · 3.4 updates rework · 3.5 reboots window gate · 3.6 writer discipline · 3.7 change-triggered reconciliation · 3.8 observability · 3.9 bootloader prune (grub + syslinux legacy) · 3.10 `next-kernel` validation · 3.11 multi-platform build · 3.12 board flavors + device verification (M5) · 3.13 local-node admin CLI (M6) · 3.14 nodectl selfupdate (M7) · 3.15 nodectl install (M8) · 3.16 nodectl wizard (M9) · 3.17 boot payload updates from `.img` (M10) · 3.18 scheduled reboot annotation (`reboot-at`) |
 > | 4   | Decision log (per era; §4.9 latest) — 4.1 M1 · 4.2 M2 · 4.3 M3 · 4.4 M5 · 4.5 M6 · 4.6 M7 · 4.7 M8 · 4.8 M9 · 4.9 M10 (numbers restart per era) |
 > | 5   | Behavior changes & migration                                                                                                                                                                                                                                                                                                                                                                                                                           |
 > | 6   | Implementation — 6.1 modules · 6.2 unit test matrix · 6.3 phases                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -637,8 +637,10 @@ and with `updates.windows: []` (events only):
 
 `reboots.windows` touches exactly two M1 sites:
 
-- **API admission** (`POST /api/v1/reboots`, `api.admit`): a
-  **non-forced** request for a node, when `reboots.windows` is empty,
+- **Admission** (`POST /api/v1/reboots` and the scheduled
+  `simplek8s.org/reboot-at` annotation, both via the shared
+  `internal/admission.Admit` checks; §3.18): a **non-forced** request
+  for a node, when `reboots.windows` is empty,
   is rejected per node with `422, reason: "no reboot windows configured
   (reboots.windows is empty)"` (code `NoWindowsConfigured`) — the
   request could never be honored, so it is not queued (no zombie
@@ -1564,6 +1566,47 @@ existing microcode files are left untouched. `nodectl` shares
 `updatecore`, so `nodectl check`/`update` adopt the same image-based
 selection and payload sync; `nodectl install` already writes the full
 `.img.zst` and needs no new mechanism.
+
+### 3.18 Scheduled reboot annotation (`simplek8s.org/reboot-at`)
+
+A one-shot Node annotation is the user-facing scheduling mechanism for
+operators who do not want to call the HTTP API. No CRD and no ConfigMap
+are introduced: `kubectl annotate nodes --all/-l ...` provides the
+fleet fan-out, and the Node object is already the controller's source of
+truth (the same annotation-trigger-and-clear pattern used by Metal3
+BareMetalHost `reboot.metal3.io`).
+
+- **Contract**: `simplek8s.org/reboot-at` on a Node holds either the
+  literal `now` or an RFC3339 timestamp with a zero UTC offset. It is
+  separate from the four lifecycle annotations in §3.3 and has no JSON
+  payload; there is one pending schedule per Node. `now` is admitted on
+  the next leader cycle, and a timestamp is due when `now >= at` (past
+  timestamps are due). A Node joining after the annotation was applied
+  does not inherit the schedule.
+- **Processing** (leader orchestrator, after phase 1 and before the
+  queue admission of phase 2): each cycle, every Node carrying a due
+  annotation is passed to the shared admission checks (`internal/admission`,
+  the same checks as `POST /api/v1/reboots`: windows-configured, node
+  exists/Ready, controller pod Running on the node, state re-requestable).
+  On success the admission patch writes `requested` + `reboot-request`
+  (`by: "reboot-at"`, `force: false`) and removes `reboot-at` in the
+  same conditional resourceVersion patch (precondition: the fresh
+  annotation is still the same due value). The annotation cannot force:
+  `force` remains an HTTP API escape hatch.
+- **Not admittable yet**: the annotation stays in place and a
+  rate-limited `RebootAtHeld` Event (Normal) carries the rejection
+  reason; it is retried every cycle (e.g. NotReady, controller pod
+  missing, an in-flight reboot state, or empty `reboots.windows`). An
+  invalid value emits a rate-limited `RebootAtInvalid` Warning Event and
+  is ignored until fixed or removed. Deleting the annotation before
+  admission cancels the request. Downstream queue semantics are
+  unchanged: `at` is no-earlier-than, and `reboots.windows`, PDBs,
+  `reboots.max-concurrent` and the CP hard limit still gate the
+  transition to `draining`.
+- **Events**: `RebootAtHeld` and `RebootAtInvalid` join the reboot
+  event set; accepted schedules then follow the normal `RebootDraining`
+  lifecycle. The annotation is not persisted in cluster state: once
+  admitted, it is gone and only the four lifecycle annotations remain.
 
 ## 4. Decision log (per era; §4.9 latest)
 
