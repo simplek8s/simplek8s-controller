@@ -74,12 +74,12 @@ spec:
             - name: keyring
               mountPath: /etc/simplek8s/custom
               readOnly: true
-            # Shared updater lock dir (PLAN-M6 §3.6): host /run tmpfs
+            # Shared updater lock dir (PLAN.md §3.13): host /run tmpfs
             # subdir, same path both sides — the controller and the
-            # simplek8sctl CLI flock /run/simplek8s/update.lock.
+            # nodectl CLI flock /run/simplek8s/update.lock.
             - name: run-simplek8s
               mountPath: /run/simplek8s
-          # Liveness must not depend on API-server reachability (3.12).
+          # Liveness must not depend on API-server reachability (M1 §3.12).
           livenessProbe:
             httpGet:
               path: /livez

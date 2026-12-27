@@ -74,7 +74,7 @@ func TestMasterSwitchClosedWindowSkips(t *testing.T) {
 	}
 }
 
-// --- One check per occurrence (decision 21) ----------------------------------
+// --- One check per occurrence (§4.3 D21) ----------------------------------
 
 func TestOneCheckPerOccurrencePersisted(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",

@@ -21,7 +21,7 @@ const (
 	drainFailed
 )
 
-// runDrain performs one drain cycle for a draining node (PLAN 3.5 step 4).
+// runDrain performs one drain cycle for a draining node (M1 §3.5 step 4).
 // It returns the result and, for drainFailed, the error text.
 func (f *Feature) runDrain(ctx context.Context, node *kube.Node, st *nodestate.NodeState, allPods []kube.Pod, drainTimeout time.Duration) (drainResult, string) {
 	now := f.cfg.Now()
@@ -82,7 +82,7 @@ func (f *Feature) evictPods(ctx context.Context, toEvict []kube.Pod, now time.Ti
 	for i := range toEvict {
 		p := &toEvict[i]
 		if p.Metadata.Terminating() {
-			continue // already going; it still counts until it disappears
+			continue // defensive: already going away (collectEvictable filters terminating pods)
 		}
 		if unmanaged(p) && !force {
 			continue // blocks the drain until timeout (operator window)
@@ -93,7 +93,7 @@ func (f *Feature) evictPods(ctx context.Context, toEvict []kube.Pod, now time.Ti
 		backoff := denyBackoff(ds)
 		f.mu.Unlock()
 		if ds != nil && now.Sub(ds.lastAttempt) < backoff {
-			continue // PDB-denied recently: backoff (decision 19)
+			continue // PDB-denied recently: backoff (PLAN.md §4.1 D19)
 		}
 		err := f.kube.Evict(ctx, p.Metadata.Namespace, p.Metadata.Name)
 		f.mu.Lock()
@@ -112,7 +112,7 @@ func (f *Feature) evictPods(ctx context.Context, toEvict []kube.Pod, now time.Ti
 }
 
 // forceDeletePods DELETEs remaining evictable pods (including unmanaged).
-// Never removes finalizers (3.5).
+// Never removes finalizers (M1 §3.5).
 func (f *Feature) forceDeletePods(ctx context.Context, toEvict []kube.Pod) (errMsg string, failed bool) {
 	for i := range toEvict {
 		p := &toEvict[i]
@@ -166,7 +166,7 @@ func ownerKey(p *kube.Pod) string {
 	return o.Kind + "/" + o.Name
 }
 
-// denyBackoff grows 5s * 2^(count-1), capped at 60s (decision 19).
+// denyBackoff grows 5s * 2^(count-1), capped at 60s (PLAN.md §4.1 D19).
 func denyBackoff(ds *denyState) time.Duration {
 	if ds == nil || ds.count == 0 {
 		return 0

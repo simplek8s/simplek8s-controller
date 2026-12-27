@@ -28,11 +28,11 @@ func rebootState(st *nodestate.NodeState) (nodestate.State, bool) {
 
 // Run implements engine.OrchestratorTask (leader only, PLAN.md §3.4):
 // the self-cleaning migration delete plus the per-node verification.
-// No plan object remains (decision 11).
+// No plan object remains (§4.3 D11).
 func (f *Feature) Run(ctx context.Context) {
 	// Leadership-acquisition edge for the migration cleanup: consume
 	// it here; the local path refreshes the belief every cycle, so a
-	// genuine re-acquisition re-arms it (decision 15).
+	// genuine re-acquisition re-arms it (PLAN.md §4.3 D15).
 	f.mu.Lock()
 	attempt := !f.plansCleaned && !f.wasLeader
 	if attempt {
@@ -62,8 +62,8 @@ func (f *Feature) Run(ctx context.Context) {
 // verifyNodes is the leader-side per-node verification (PLAN.md §3.4,
 // replacing the plan verification). Every cycle, for each node with a
 // well-formed next-kernel. Always on — purely observational (no
-// network, no disk): it runs even with updates.windows [] and with
-// updates.mode off (events only — eligibility still bars any reboot).
+// network, no disk): it runs even with updates.windows [] (events
+// only — eligibility still bars any reboot).
 //
 //   - running == next-kernel → quiescent; nothing to do. The transition
 //     into quiescence emits UpdateApplied (keyed per node+version,

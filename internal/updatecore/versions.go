@@ -5,13 +5,13 @@ import (
 	"strconv"
 )
 
-// MapArch is retired (PLAN-M5): it translated node `arm64` to
+// MapArch is retired (PLAN.md §3.12): it translated node `arm64` to
 // `aarch64`, a flavor the repo never shipped, so every arm64 node
 // silently saw no updates. Flavor now resolves from staged files
 // (ResolveFlavor), not from node architecture.
 
 // FlavorSet is the closed set of release artifact flavors
-// (PLAN-M5 §3.1, D-table). Anything else never resolves.
+// (PLAN.md §3.12). Anything else never resolves.
 var flavorSet = map[string]bool{
 	"x86-64": true,
 	"arm64":  true, // legacy pre-rpi5 naming (ended lineage)
@@ -36,7 +36,7 @@ func ParseStoredKernel(filename string) (ts, flavor string, ok bool) {
 }
 
 // IsKnownFlavor reports whether f is a shippable release flavor
-// (PLAN-M5 §3.1 closed set, incl. the ended legacy arm64 lineage).
+// (PLAN.md §3.12 closed set, incl. the ended legacy arm64 lineage).
 func IsKnownFlavor(f string) bool {
 	return flavorSet[f]
 }
@@ -45,7 +45,7 @@ func IsKnownFlavor(f string) bool {
 // basenames: the flavor of the first versioned file wins (directory
 // order is sorted, so this is deterministic). Unknown flavors are
 // skipped; ok==false when no file carries a known flavor (empty or
-// foreign-only partition → D2 fail-closed upstream).
+// foreign-only partition → fail closed upstream, §3.12).
 func ResolveFlavor(files []string) (string, bool) {
 	for _, f := range files {
 		if _, flavor, ok := ParseStoredKernel(f); ok && flavorSet[flavor] {

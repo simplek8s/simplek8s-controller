@@ -1,10 +1,9 @@
-// Update annotations (PLAN-M2 3.4/3.8): orthogonal to the four reboot
+// Update annotations (M2 §3.4): orthogonal to the four reboot
 // annotations. next-kernel is the permanent per-node boot intent
 // (source of truth; == running is quiescent); update-url is an
-// operator-only per-node release-repo override; reboot-eligible is a
-// transient plan trigger the local pod sets on a fresh full-mode stage
-// and the leader clears once the node is quiescent. (Design note:
-// PLAN-M2 3.4 names exactly two; reboot-eligible is the M4 third.)
+// operator-only per-node release-repo override; reboot-eligible was
+// the M2 plan-layer trigger (M2 §3.8), abolished in M3 (PLAN.md §4.3
+// D12, D26) — only migrate.go deletes a leftover at pod start.
 package nodestate
 
 import (
@@ -18,7 +17,7 @@ const (
 	AnnNextKernel = "simplek8s.org/next-kernel"
 	// AnnGoalMarker is the controller-computed twin of AnnNextKernel:
 	// the value the controller itself last installed as the goal
-	// (PLAN.md §3.4, decision 35). The operator never writes it; a goal
+	// (PLAN.md §4.3 D35). The operator never writes it; a goal
 	// is *managed* when it equals this value and *pinned* (an operator
 	// edit) when the marker is present and different.
 	AnnGoalMarker      = "simplek8s.org/controller-next-kernel"
@@ -88,8 +87,8 @@ func ParseUpdate(annotations map[string]string) *UpdateInfo {
 }
 
 // GoalIsManaged reports whether the goal is the controller's own: the
-// marker is present, well-formed and equal to next-kernel (§3.4,
-// decision 35). Only a managed goal may be superseded.
+// marker is present, well-formed and equal to next-kernel
+// (§4.3 D35). Only a managed goal may be superseded.
 func GoalIsManaged(ui *UpdateInfo) bool {
 	return ui != nil && ui.NextKernelPresent && ui.MarkerPresent &&
 		ui.MarkerParseErr == "" && ui.Marker == ui.NextKernel
@@ -116,7 +115,7 @@ func NextKernelPatch(rv, version string) map[string]any {
 
 // NextKernelBuild returns a BuildFunc that sets next-kernel to version
 // only when precond holds on the FRESH node (writer discipline,
-// PLAN-M2 3.5: every controller write is a conditional RMW; a
+// PLAN.md §3.6: every controller write is a conditional RMW; a
 // concurrent operator edit is re-evaluated, never clobbered).
 func NextKernelBuild(version string, precond func(ui *UpdateInfo) bool) BuildFunc {
 	return func(node *kube.Node) (map[string]any, bool) {
@@ -127,8 +126,9 @@ func NextKernelBuild(version string, precond func(ui *UpdateInfo) bool) BuildFun
 	}
 }
 
-// ClearRebootEligiblePatch deletes the reboot-eligible annotation (the
-// leader's idempotent clear once a node is quiescent, PLAN-M2 3.8).
+// ClearRebootEligiblePatch deletes the reboot-eligible annotation
+// (migration leftover cleanup — PLAN.md §4.3 D26; the M2
+// leader's quiescent clear, M2 §3.8, is abolished).
 func ClearRebootEligiblePatch(rv string) map[string]any {
 	return annotationsPatch(rv, map[string]any{AnnRebootEligible: nil})
 }
@@ -141,7 +141,7 @@ func UpdateLastCheckPatch(rv, occ string) map[string]any {
 
 // UpdateLastCheckBuild returns a BuildFunc that claims occ only when
 // the FRESH stored value is absent, unparseable, or older than occ
-// (the per-occurrence claim, PLAN.md §3.4 decision 21: a concurrent
+// (the per-occurrence claim, PLAN.md §4.3 D21: a concurrent
 // claim for occ or newer wins, never clobbered).
 func UpdateLastCheckBuild(occ time.Time) BuildFunc {
 	occStr := occ.UTC().Format(time.RFC3339)
@@ -160,8 +160,8 @@ func PrecondAbsent(ui *UpdateInfo) bool { return !ui.NextKernelPresent }
 
 // PrecondAnchor: the fresh-stage anchor (PLAN.md §3.6) — absent, or the
 // node already boots what it reports running — and the goal is not
-// pinned. A pinned goal freezes the quiescent anchor too (§3.4,
-// decision 35); an *unknown* marker is not a pin, so the anchor proceeds
+// pinned. A pinned goal freezes the quiescent anchor too
+// (§4.3 D35); an *unknown* marker is not a pin, so the anchor proceeds
 // and stamps the marker.
 func PrecondAnchor(running string) func(*UpdateInfo) bool {
 	return func(ui *UpdateInfo) bool {
@@ -173,7 +173,7 @@ func PrecondAnchor(running string) func(*UpdateInfo) bool {
 }
 
 // SupersedeGoalBuild returns a BuildFunc that moves a managed goal from
-// goal to version (PLAN.md §3.4, decision 35). It lands only when, on the
+// goal to version (PLAN.md §4.3 D35). It lands only when, on the
 // FRESH node, the goal is still exactly goal, is still managed (the
 // marker equals it) and the M1 state still lets the goal move: a
 // concurrent operator edit turns the goal into a pin (and an M1
@@ -193,7 +193,7 @@ func SupersedeGoalBuild(goal, version string) BuildFunc {
 
 // GoalMoveBlockedBy reports why a held goal must not be moved to a newer
 // release ("" when it may), from the node's M1 reboot annotations
-// (PLAN.md §3.4, decision 35): absent, or requested (a queued request
+// (PLAN.md §4.3 D35): absent, or requested (a queued request
 // carries no version, so the reboot boots whatever DEFAULT names).
 // In-flight (draining/rebooting), resting (completed) and alarm (failed)
 // states are excluded, as is a corrupt annotation.

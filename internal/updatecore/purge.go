@@ -1,6 +1,6 @@
 package updatecore
 
-// Boot-partition purge (PLAN-M2 3.7 step 6): keep the newest
+// Boot-partition purge (M2 §3.7 step 6): keep the newest
 // `updates.preserve` versions, then enforce usage <=
 // `updates.max-percent-usage`; the running version is NEVER deleted.
 // The planning is pure (unit-tested); the apply removes the chosen

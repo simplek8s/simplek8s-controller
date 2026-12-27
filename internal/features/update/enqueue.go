@@ -15,7 +15,7 @@ import (
 )
 
 // maybeEnqueue enqueues the local pod's own node into the M1 reboot
-// queue when it is reboot-eligible (PLAN.md §3.4, decision 31). The
+// queue when it is reboot-eligible (PLAN.md §4.3 D31). The
 // order is the ordering invariant, one code path: verify the goal
 // file is present (EnsureBootGoal also re-points DEFAULT when needed)
 // and only then the M1-state RMW. Precondition failure on the fresh

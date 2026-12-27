@@ -1,6 +1,6 @@
 // Package kube is a minimal, stdlib-only REST client for the Kubernetes
 // API. It implements only the verbs and types this controller needs
-// (PLAN-M1.md 3.2): no watch, polling-based usage, hand-rolled types.
+// (M1 §3.2): no watch, polling-based usage, hand-rolled types.
 package kube
 
 import (
@@ -119,7 +119,7 @@ type Node struct {
 }
 
 // NodeInfo is the subset of v1.NodeSystemInfo the controller uses
-// (PLAN-M2 3.6: the running kernel version and the machine architecture).
+// (M2 §3.6: the running kernel version and the machine architecture).
 type NodeInfo struct {
 	KernelVersion string `json:"kernelVersion,omitempty"`
 	Architecture  string `json:"architecture,omitempty"`
@@ -251,13 +251,14 @@ type Lease struct {
 	} `json:"spec"`
 }
 
-// ConfigMap is a minimal v1 ConfigMap (flat string data, PLAN-M2 3.2).
+// ConfigMap is a minimal v1 ConfigMap (flat string data, PLAN.md §3.2).
 type ConfigMap struct {
 	Metadata ObjectMeta        `json:"metadata"`
 	Data     map[string]string `json:"data,omitempty"`
 }
 
-// Event is a minimal v1 Event (namespaced; created regarding a Node).
+// Event is a minimal v1 Event (namespaced; the involvedObject is a
+// Node or the controller Pod).
 type Event struct {
 	Metadata       ObjectMeta `json:"metadata"`
 	InvolvedObject struct {

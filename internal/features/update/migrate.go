@@ -7,7 +7,7 @@ import (
 	"github.com/simplek8s/simplek8s-controller/internal/nodestate"
 )
 
-// Self-cleaning migration (PLAN.md §3.4 decisions 15, 26): the M2 plan
+// Self-cleaning migration (PLAN.md §4.3 D15/D26): the M2 plan
 // layer is gone, so its leftovers are deleted best-effort — the
 // leader-owned plan ConfigMap (once per leadership acquisition until
 // it succeeds) and the local pod's reboot-eligible marker (one-shot at

@@ -1,4 +1,4 @@
-// Command nodectl manages the local node only (PLAN-M6): no
+// Command nodectl manages the local node only (PLAN.md §3.13): no
 // controller, no cluster access, no node annotations. Flat
 // subcommands, stdlib flag + log/slog, exits 0 ok / 1 operational
 // error / 2 misuse. Must run as root on the node itself.
@@ -24,7 +24,7 @@ var (
 	releaseTS = ""
 )
 
-// Exit codes (PLAN-M6 D9, plus the M9 idle exit).
+// Exit codes (PLAN.md §4.5 D9, plus the M9 idle exit).
 const (
 	exitOK          = 0
 	exitOperational = 1

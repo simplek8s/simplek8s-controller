@@ -42,7 +42,7 @@ type Client struct {
 }
 
 // New builds a Client. The CA file is read eagerly; the token is re-read
-// on every request (rotation-safe, PLAN 3.2).
+// on every request (rotation-safe, M1 §3.2).
 func New(cfg Config) (*Client, error) {
 	if cfg.Endpoint == "" {
 		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
@@ -169,7 +169,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		if attempt > 0 {
 			wait := backoff
 			if retryAfter > wait {
-				wait = retryAfter // honor Retry-After (PLAN 3.2)
+				wait = retryAfter // honor Retry-After (M1 §3.2)
 			}
 			if err := c.cfg.Sleep(ctx, wait); err != nil {
 				return err
@@ -277,7 +277,7 @@ func (c *Client) Get(ctx context.Context, path string, out any) error {
 
 // PatchNode applies a merge patch (application/merge-patch+json) to a
 // node. The patch body MUST include a fresh metadata.resourceVersion
-// (PLAN 3.3.2). On 409 the caller re-reads and retries.
+// (PLAN.md §3.6). On 409 the caller re-reads and retries.
 func (c *Client) PatchNode(ctx context.Context, name string, patch map[string]any) error {
 	payload, err := json.Marshal(patch)
 	if err != nil {
@@ -324,7 +324,7 @@ func (c *Client) patchRaw(ctx context.Context, path string, payload []byte, out 
 	return nil
 }
 
-// Evict sends a policy/v1 Eviction. Result codes (PLAN 3.2):
+// Evict sends a policy/v1 Eviction. Result codes (M1 §3.2):
 // 200 accepted (pod goes away up to its grace period later),
 // 429 denied by PDB, 404 pod already gone. 429 is NOT retried here: it is
 // a meaningful denial, not server overload.
@@ -346,7 +346,7 @@ func (c *Client) DeletePod(ctx context.Context, namespace, pod string) error {
 		doOpts{Retry429: true, MaxAttempts: 3})
 }
 
-// --- Listers (paginated, limit + continue per PLAN 3.2) ----------------
+// --- Listers (paginated, limit + continue per M1 §3.2) ----------------
 
 func (c *Client) listAll(ctx context.Context, path string, add func(any) (string, error)) error {
 	q := url.Values{}
@@ -408,7 +408,7 @@ func (c *Client) ListPDBs(ctx context.Context) ([]PodDisruptionBudget, error) {
 	return pdbs, err
 }
 
-// --- Lease verbs (leader election, PLAN 3.1/3.2) -----------------------
+// --- Lease verbs (leader election, M1 §3.1/§3.2) -----------------------
 
 const leasePath = "/apis/coordination.k8s.io/v1/namespaces/%s/leases/%s"
 
@@ -432,7 +432,7 @@ func (c *Client) CreateLease(ctx context.Context, l *Lease) error {
 
 // UpdateLease renews/takes over a lease. The caller must set
 // metadata.resourceVersion for the conditional update; on 409 the caller
-// re-reads and re-evaluates (PLAN 3.2).
+// re-reads and re-evaluates (M1 §3.2).
 func (c *Client) UpdateLease(ctx context.Context, l *Lease) error {
 	return c.Do(ctx, http.MethodPut, fmt.Sprintf(leasePath, l.Metadata.Namespace, l.Metadata.Name),
 		nil, l, nil, doOpts{})
@@ -440,7 +440,7 @@ func (c *Client) UpdateLease(ctx context.Context, l *Lease) error {
 
 // GetConfigMap fetches a namespaced ConfigMap. 404 (IsNotFound) means
 // the ConfigMap is absent: callers fall back to built-in defaults
-// (PLAN-M2 3.2).
+// (PLAN.md §3.2).
 func (c *Client) GetConfigMap(ctx context.Context, ns, name string) (*ConfigMap, error) {
 	var cm ConfigMap
 	if err := c.Get(ctx, "/api/v1/namespaces/"+ns+"/configmaps/"+name, &cm); err != nil {
@@ -457,7 +457,7 @@ func (c *Client) DeleteConfigMap(ctx context.Context, ns, name string) error {
 		nil, nil, nil, doOpts{Retry429: true, MaxAttempts: 3})
 }
 
-// --- Events (PLAN 3.11) --------------------------------------------------
+// --- Events (PLAN.md §3.8) --------------------------------------------------
 
 // CreateEvent creates a v1 Event in the given namespace. Events for
 // cluster-scoped subjects (Node) must be created in "default".

@@ -66,7 +66,7 @@ func checkPrecondAbsentAndAnchor(t *testing.T) {
 
 func checkPrecondGoalMarkers(t *testing.T) {
 	q := PrecondAnchor("202601010000")
-	// A pinned goal freezes the quiescent anchor too (decision 35); an
+	// A pinned goal freezes the quiescent anchor too (§4.3 D35); an
 	// unknown (absent or malformed) marker is not a pin.
 	pinned := ParseUpdate(map[string]string{AnnNextKernel: "202601010000", AnnGoalMarker: "202602020000"})
 	if q(pinned) || !GoalIsPinned(pinned) || GoalIsManaged(pinned) {
@@ -178,7 +178,7 @@ func TestNextKernelPatchTransition(t *testing.T) {
 	}
 }
 
-// TestSupersedeGoalBuild covers decision 35: only a managed goal may be
+// TestSupersedeGoalBuild covers §4.3 D35: only a managed goal may be
 // moved, and a concurrent operator edit turns it into a pin and aborts.
 func TestSupersedeGoalBuild(t *testing.T) {
 	node := func(anns map[string]string) *kube.Node {

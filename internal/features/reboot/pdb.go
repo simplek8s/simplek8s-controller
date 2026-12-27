@@ -5,7 +5,7 @@ import (
 )
 
 // pdbBlocked evaluates, for target node N, every PDB whose namespace
-// contains selected pods running on N (PLAN 3.7). It returns the
+// contains selected pods running on N (M1 §3.7). It returns the
 // "ns/pdb" names of the PDBs that block the drain. The in-memory
 // pre-check and the server-side Eviction API can diverge; the API is
 // the arbiter (decision: tests must cover deliberate divergence).
@@ -50,7 +50,7 @@ func pdbBlocked(node *kube.Node, pdbs []kube.PodDisruptionBudget, allPods []kube
 // is NOT on the drain skip list: DaemonSet-managed or a mirror of a
 // static pod). Unmanaged pods (no ownerReferences) are evictable: without
 // force the drain blocks on them, with force they are deleted. Node-bound
-// pods are skipped separately in runDrain (decision 36).
+// pods are skipped separately in runDrain (PLAN.md §4.3 D36).
 func evictable(p *kube.Pod) bool {
 	if p.Metadata.Terminating() {
 		return false

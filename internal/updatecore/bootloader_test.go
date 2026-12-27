@@ -237,7 +237,7 @@ func TestPruneSyslinuxEntriesGuards(t *testing.T) {
 	if !strings.Contains(got, "LABEL recovery") {
 		t.Fatal("foreign block must survive")
 	}
-	// Foreign-FLAVOR entries are never touched either (PLAN-M5 §3.4).
+	// Foreign-FLAVOR entries are never touched either (PLAN.md §3.12).
 	otherarch := "DEFAULT ours\n\nLABEL rpi\n KERNEL /simplek8s/simplek8s.1.rpi4.efi\n\nLABEL ours\n KERNEL /simplek8s/simplek8s.1.x86-64.efi\n"
 	if _, n := pruneSyslinuxEntries(otherarch, "other", "x86-64", always); n != 1 {
 		t.Fatalf("pruned = %d, want 1 (foreign flavor spared, ours pruned)", n)
@@ -525,7 +525,7 @@ func TestPruneGrubEntriesGuards(t *testing.T) {
 	if !strings.Contains(got, "Enroll MOK") {
 		t.Fatal("MOK entry must survive")
 	}
-	// Foreign-FLAVOR entries are never touched either (PLAN-M5 §3.4).
+	// Foreign-FLAVOR entries are never touched either (PLAN.md §3.12).
 	otherarch := "set default=other\n\nmenuentry \"rpi\" --id rpi {\n\tlinux /simplek8s/simplek8s.1.rpi4.efi\n}\n\nmenuentry \"ours\" --id ours {\n\tlinux /simplek8s/simplek8s.1.x86-64.efi\n}\n"
 	if _, n := pruneGrubEntries(otherarch, "other", "x86-64", always); n != 1 {
 		t.Fatalf("pruned = %d, want 1 (foreign flavor spared, ours pruned)", n)

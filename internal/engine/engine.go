@@ -13,7 +13,7 @@ import (
 	"github.com/simplek8s/simplek8s-controller/internal/kube"
 )
 
-// Config carries the engine-wide deployment wiring (PLAN-M2 3.2).
+// Config carries the engine-wide deployment wiring (PLAN.md §3.2).
 // Feature settings live in the flat-key ConfigMap and are re-read
 // every cycle (see FeatureConfig).
 type Config struct {
@@ -26,10 +26,10 @@ type Config struct {
 	NodeName string
 	// EventNamespace is where controller Events are recorded. Node
 	// Events are cluster-scoped subjects and must live in "default"
-	// (PLAN 3.11).
+	// (PLAN.md §3.8).
 	EventNamespace string
 	// ConfigMapNamespace/ConfigMapName is the flat-key feature
-	// ConfigMap, re-read at the start of every cycle (PLAN-M2 3.2).
+	// ConfigMap, re-read at the start of every cycle (PLAN.md §3.2).
 	// Absent (404) means built-in defaults.
 	ConfigMapNamespace string
 	ConfigMapName      string
@@ -55,7 +55,7 @@ type OrchestratorTask interface {
 type LocalFunc func(ctx context.Context)
 
 // Engine is the polling loop that ties leader election, orchestrator
-// tasks and local executor functions together (PLAN 3.1).
+// tasks and local executor functions together (M1 §3.1).
 type Engine struct {
 	cfg  Config
 	kube *kube.Client
@@ -133,7 +133,7 @@ func (e *Engine) RegisterLocal(f LocalFunc) {
 }
 
 // LastSuccessfulCycle returns the time of the last cycle that completed
-// successfully (0 = never). Used by /readyz (PLAN 3.14).
+// successfully (0 = never). Used by /readyz (M1 §3.9).
 func (e *Engine) LastSuccessfulCycle() time.Time {
 	if v := e.lastOk.Load(); v != 0 {
 		return time.Unix(0, v)
@@ -158,7 +158,7 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 // FeatureConfig returns the last resolved feature configuration
-// snapshot (PLAN-M2 3.2). Before the first successful read it is the
+// snapshot (PLAN.md §3.2). Before the first successful read it is the
 // built-in defaults.
 func (e *Engine) FeatureConfig() config.Config {
 	e.featMu.Lock()
@@ -166,8 +166,8 @@ func (e *Engine) FeatureConfig() config.Config {
 	return e.feat
 }
 
-// loadConfig re-reads the feature ConfigMap (get, no watch; PLAN-M2
-// 3.2): present -> parse over the last valid snapshot; absent (404) ->
+// loadConfig re-reads the feature ConfigMap (get, no watch; PLAN.md
+// §3.2): present -> parse over the last valid snapshot; absent (404) ->
 // built-in defaults; other errors -> keep the last snapshot.
 func (e *Engine) loadConfig(ctx context.Context) {
 	cm, err := e.kube.GetConfigMap(ctx, e.cfg.ConfigMapNamespace, e.cfg.ConfigMapName)

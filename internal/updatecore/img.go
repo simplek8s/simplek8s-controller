@@ -9,7 +9,7 @@ import (
 // bandwidth form — plain `.img` and `latest` aliases exist in the
 // index but are never consumed, same rule as the updater selection).
 // The ts is exactly 12 digits (YYYYMMDDHHMM, the release stamp):
-// the index carries two Feb-2023 legacy entries with longer
+// the index carries legacy Feb-2023 entries with longer
 // numerics that must never win newest-TS selection.
 var imgReleaseRe = regexp.MustCompile(`^simplek8s\.([0-9]{12})\.([A-Za-z0-9_-]+)\.img\.zst$`)
 

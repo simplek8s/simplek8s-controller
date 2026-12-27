@@ -46,7 +46,7 @@ func logLevelFromEnv(v string) slog.Level {
 
 func main() {
 	// Deployment wiring only. Feature configuration lives in the
-	// flat-key ConfigMap (PLAN-M2 3.2); the old feature flags are
+	// flat-key ConfigMap (PLAN.md §3.2); the old feature flags are
 	// removed, so an old DS manifest fails at startup with
 	// "flag provided but not defined" (the intended migration signal).
 	var (
@@ -116,16 +116,16 @@ func main() {
 		Log:            log,
 	})
 
-	// Distro updates (PLAN-M2): release check (verified index), events,
+	// Distro updates (PLAN.md §3.4): release check (verified index), events,
 	// bootstrap, defensive re-staging and physical staging. The physical
 	// boot store discovers the boot device over the host /dev and mounts
-	// it (M3); without a labeled device it skips the node + events.
+	// it (M2 §3.7); without a labeled device it skips the node + events.
 	update.New(e, update.Config{
 		NodeName:       nodeName,
 		EventNamespace: "default",
 		Features:       e.FeatureConfig,
 		Store:          updatecore.NewPhysicalStore(updatecore.PhysicalStoreConfig{Log: log}),
-		// Leftover M2 plan-state cleanup (PLAN.md §3.4 decision 15):
+		// Leftover M2 plan-state cleanup (PLAN.md §4.3 D15):
 		// the leader deletes a stale simplek8s-update-plans
 		// ConfigMap once per leadership acquisition.
 		PlanConfigMapNamespace: podNS,

@@ -1,6 +1,6 @@
 package updatecore
 
-// Local-node CLI surface (PLAN-M6): the k8s-agnostic operations the
+// Local-node CLI surface (PLAN.md §3.13): the k8s-agnostic operations the
 // `nodectl` binary needs, exported for `cmd/nodectl`. The
 // controller paths are untouched — every new StageRequest knob
 // defaults to the historical behavior, and the extracted purge helper
@@ -29,7 +29,7 @@ type Release struct {
 }
 
 // FilterIndexByFlavor resolves the newest indexed release for flavor
-// (PLAN-M6 D8, M10): only compressed release images (.img.zst) match;
+// (PLAN.md §3.17): only compressed release images (.img.zst) match;
 // an index entry without an image is not an available release.
 func FilterIndexByFlavor(sums map[string]string, flavor string) (Release, bool) {
 	var r Release
@@ -77,7 +77,7 @@ func CheckVerdict(latest, running, staged string) string {
 }
 
 // DetectArchAuto resolves the node's board flavor without k8s
-// (PLAN-M6 D8/D11): staged filenames first (ResolveFlavor), then the
+// (PLAN.md §4.5 D8/D11): staged filenames first (ResolveFlavor), then the
 // device-tree (`model`/`compatible` contents), then the build arch —
 // `amd64` alone implies `x86-64`, while `arm64` alone cannot
 // disambiguate rpi4/rpi5 (generic-`arm64` is unsupported, PLAN.md
@@ -199,7 +199,7 @@ func PurgePartition(log Logger, partRoot, dir, flavor string, preserve, maxPerce
 	return purgeAndPrune(log, partRoot, dir, flavor, preserve, maxPercent, purgeProtected(running, bootloader, partRoot))
 }
 
-// PreviewPurge plans retention without writing anything (PLAN-M6
+// PreviewPurge plans retention without writing anything (PLAN.md §3.13
 // `purge --dry-run`): same protected set and planning as
 // PurgePartition, apply + prune skipped. It reports the basenames
 // that would be deleted, oldest first.
@@ -218,7 +218,7 @@ func PreviewPurge(log Logger, partRoot, dir, flavor string, preserve, maxPercent
 	return planPurge(ownFlavorEntries(entries, flavor), purgeProtected(running, bootloader, partRoot), preserve, free, targetFreeFromPercent(total, maxPercent)), nil
 }
 
-// DefaultLockPath is the shared exclusion lock (PLAN-M6 §3.6): one
+// DefaultLockPath is the shared exclusion lock (PLAN.md §3.13): one
 // file on the host /run tmpfs, reached in the pod through the
 // `hostPath` mount of the dedicated subdir. FD-bound (dies with the
 // holder) and reboot-cleared.
@@ -276,7 +276,7 @@ func (s *PhysicalStore) LockExcl() (func(), error) {
 var ErrIndexRejected = errors.New("release index rejected")
 
 // FetchVerifiedIndex fetches the release index plus its detached
-// signature and verifies the signature (PLAN-M6 check/update
+// signature and verifies the signature (PLAN.md §3.13 check/update
 // prelude), returning the verified filename -> sha256 map. With
 // keyringPath "/dev/null" verification is skipped (break-glass;
 // sha256 of artifacts is still enforced downstream) — any other

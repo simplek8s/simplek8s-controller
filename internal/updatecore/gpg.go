@@ -1,4 +1,4 @@
-// GPG verification of the release index (PLAN-M2 3.6): mandatory, no
+// GPG verification of the release index (M2 §3.6): mandatory, no
 // skip. Keyring resolution: optional custom keyring file (Secret
 // simplek8s-controller-keyring, for custom repos/keys) over the
 // embedded keyring baked into the image.
@@ -17,7 +17,7 @@ import (
 )
 
 // DefaultKeyringPaths are the fixed, non-configurable keyring locations
-// (PLAN-M2 3.6/3.14).
+// (M2 §3.6/§3.14).
 const (
 	EmbeddedKeyringPath = "/etc/simplek8s/pubring.gpg"
 	CustomKeyringPath   = "/etc/simplek8s/custom/pubring.gpg"

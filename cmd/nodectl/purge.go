@@ -11,7 +11,7 @@ import (
 )
 
 // runPurge implements `nodectl purge`: retention + bootloader
-// prune in one mounted session. It never prompts (PLAN-M6 D18);
+// prune in one mounted session. It never prompts (PLAN.md §4.5 D18);
 // `--dry-run` previews. Exclusive lock.
 func runPurge(log *slog.Logger, args []string) int {
 	fs := flag.NewFlagSet("purge", flag.ContinueOnError)

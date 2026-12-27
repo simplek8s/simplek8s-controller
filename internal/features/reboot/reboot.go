@@ -1,7 +1,8 @@
 // Package reboot implements the v1 node-reboot feature: the queue,
 // concurrency limits, PDB gating, drain, reboot issue/confirm, and the
-// per-node state machine (PLAN 3.4/3.5). It registers (a) an
-// orchestrator task, (b) a local executor, and (c) API routes.
+// per-node state machine (M1 §3.4/§3.5). It registers an orchestrator
+// task and a local executor; the HTTP API routes live in internal/api
+// and apply the same admission checks.
 package reboot
 
 import (
@@ -21,14 +22,14 @@ import (
 
 // Config carries the reboot feature's settings. Reboot tuning
 // (reboots.* keys) comes from the per-cycle feature Config snapshot
-// (PLAN-M2 3.2).
+// (PLAN.md §3.2).
 type Config struct {
 	// NodeName is the node this pod is bound to.
 	NodeName string
 	// PodUID is this pod's UID (env POD_UID), recorded in reboot-exec.
 	PodUID string
 	// EventNamespace for Events. Node Events are cluster-scoped
-	// subjects and must live in "default" (PLAN 3.11).
+	// subjects and must live in "default" (PLAN.md §3.8).
 	EventNamespace string
 	// Features returns the current feature config snapshot (the
 	// engine's, or Defaults for standalone tests).

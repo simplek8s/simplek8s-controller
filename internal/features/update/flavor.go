@@ -5,11 +5,11 @@ import (
 	updatecore "github.com/simplek8s/simplek8s-controller/internal/updatecore"
 )
 
-// flavorOf returns the node's resolved board flavor (PLAN-M5 §3.1),
+// flavorOf returns the node's resolved board flavor (PLAN.md §3.12),
 // cached per pod lifetime. The first resolution scans the boot
 // partition (one mount); afterwards no I/O. ok==false when unresolvable
 // (scan error, empty or foreign-only partition): callers skip update
-// work for the cycle (D2 fail-closed). A mid-life flavor mix is
+// work for the cycle (fail closed). A mid-life flavor mix is
 // Warn-logged once, never adopted.
 func (f *Feature) flavorOf(ctx context.Context) (string, bool) {
 	f.mu.Lock()
@@ -29,7 +29,7 @@ func (f *Feature) flavorOf(ctx context.Context) (string, bool) {
 	flavor, ok := updatecore.ResolveFlavor(files)
 	if !ok {
 		// Empty/foreign-only: fail closed but do NOT cache — a later
-		// hand-staged file must heal without a pod restart (D2).
+		// hand-staged file must heal without a pod restart.
 		// Warn once per unresolvable stretch (not per cycle).
 		f.mu.Lock()
 		warned := f.flavorWarned

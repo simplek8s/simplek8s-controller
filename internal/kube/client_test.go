@@ -51,7 +51,7 @@ func newClientAt(t *testing.T, url string, sleep func(context.Context, time.Dura
 
 func TestEvictionStatusCodes(t *testing.T) {
 	// 200 accepted / 429 denied (PDB) / 404 already gone — and 429 must
-	// NOT be retried as server overload (PLAN 3.2).
+	// NOT be retried as server overload (M1 §3.2).
 	var attempts int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -90,7 +90,7 @@ func TestEvictionStatusCodes(t *testing.T) {
 
 func TestMergePatchResourceVersionDiscipline(t *testing.T) {
 	// 200 (fresh rv) / 409 (stale rv) / 200 (retry with fresh rv) —
-	// the caller-visible contract of PatchNode (PLAN 3.3.2, M1).
+	// the caller-visible contract of PatchNode (PLAN.md §3.6).
 	var rv int32 = 100
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || !strings.HasPrefix(r.URL.Path, "/api/v1/nodes/") {

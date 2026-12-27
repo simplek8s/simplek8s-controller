@@ -49,7 +49,7 @@ func requestBy(h *updateHarness) (by string, force bool) {
 	return v.By, v.Force
 }
 
-// --- Pod-side enqueue (decision 31) ------------------------------------------
+// --- Pod-side enqueue (§4.3 D31) ------------------------------------------
 
 func TestEnqueueHappyPath(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",

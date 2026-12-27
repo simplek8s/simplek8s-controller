@@ -161,7 +161,7 @@ func TestIsLoopbackAddr(t *testing.T) {
 	}
 }
 
-// TestAuthTokenless (TODO 15, optional auth): without a token the API
+// TestAuthTokenless: without a token the API
 // serves loopback clients (the port-forward path) with no bearer, and
 // rejects direct cluster traffic with 403.
 func TestAuthTokenless(t *testing.T) {

@@ -1,6 +1,6 @@
 // Package admission implements the per-node reboot admission checks shared
 // by the HTTP API (POST /api/v1/reboots) and the scheduled reboot-at
-// annotation processor (PLAN 3.9).
+// annotation processor (PLAN.md §3.5).
 package admission
 
 import (
@@ -65,7 +65,7 @@ type Options struct {
 	Prepare func(fresh *kube.Node) (anns map[string]any, ok bool)
 }
 
-// Admit runs the per-node admission checks (PLAN 3.9) and writes the
+// Admit runs the per-node admission checks (PLAN.md §3.5) and writes the
 // atomic admission patch. It returns (0, "") on success, else the
 // admission-check status code and a reason.
 func (a *Admitter) Admit(ctx context.Context, name string, opts Options) (int, string) {
@@ -93,7 +93,7 @@ func (a *Admitter) Admit(ctx context.Context, name string, opts Options) (int, s
 	return 0, ""
 }
 
-// precheck evaluates the read-only admission gates in PLAN 3.9 order.
+// precheck evaluates the read-only admission gates in PLAN.md §3.5 order.
 func (a *Admitter) precheck(ctx context.Context, name string, force bool) (int, string) {
 	// NoWindowsConfigured is evaluated first, before the per-node
 	// checks (PLAN.md §3.5): it is global and cheap, so an empty
@@ -147,8 +147,8 @@ func admissionError(err error) (int, string) {
 	return http.StatusServiceUnavailable, "API server unreachable"
 }
 
-// reRequestable: state absent, completed, or failed (PLAN 3.9 check 4).
-// A corrupt reboot-state is never re-requestable (3.3.3).
+// reRequestable: state absent, completed, or failed (PLAN.md §3.5 check 4).
+// A corrupt reboot-state is never re-requestable (M1 §3.3.3).
 func reRequestable(st *nodestate.NodeState) bool {
 	if st.State == nil || !st.State.Present {
 		return true
@@ -199,7 +199,7 @@ func labelsMatch(labels, selector map[string]string) bool {
 	return true
 }
 
-// newRequestID builds "<RFC3339 UTC>-<6 random hex>" (PLAN 3.3).
+// newRequestID builds "<RFC3339 UTC>-<6 random hex>" (M1 §3.3).
 func newRequestID(now time.Time) (string, error) {
 	b := make([]byte, 3)
 	if _, err := rand.Read(b); err != nil {

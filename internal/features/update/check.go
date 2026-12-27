@@ -21,10 +21,10 @@ type CheckResult struct {
 	Sums      map[string]string // the full verified index (filename -> sha256)
 }
 
-// Check performs the per-node release check (PLAN-M2 3.6): fetch the
+// Check performs the per-node release check (M2 §3.6): fetch the
 // index and its detached signature, verify the signature against the
 // resolved keyring (mandatory), and compute the newest available
-// release **for the node's flavor** (PLAN-M5 §3.2). Any failure
+// release **for the node's flavor** (PLAN.md §3.12). Any failure
 // (network, GPG, parse) is an error; the caller applies "no state
 // change, rate-limited log + event".
 func (f *Feature) Check(ctx context.Context, node *kube.Node, repoURL, flavor string) (CheckResult, error) {

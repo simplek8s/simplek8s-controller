@@ -1,7 +1,7 @@
-// Package api implements the per-instance HTTP REST API (PLAN 3.9):
+// Package api implements the per-instance HTTP REST API (M1 §3.9):
 // POST/GET /api/v1/reboots, GET/DELETE /api/v1/reboots/{node},
 // /livez and /readyz. With a token configured the endpoints require
-// "Authorization: Bearer <token>"; without one (TODO 15, optional auth)
+// "Authorization: Bearer <token>"; without one
 // only loopback clients are accepted — reachable via kubectl
 // port-forward, never across the cluster (there is no Service).
 package api
@@ -35,7 +35,7 @@ type Config struct {
 	// engine's, or Defaults for standalone tests); admit reads
 	// reboots.windows from it (PLAN.md §3.5).
 	Features func() config.Config
-	// Ready reports engine health for /readyz (PLAN 3.14).
+	// Ready reports engine health for /readyz (M1 §3.9).
 	Ready func() bool
 }
 
@@ -46,8 +46,8 @@ type Server struct {
 	admitter *admission.Admitter
 }
 
-// New builds the API server. An empty token enables the tokenless mode
-// (TODO 15): the auth middleware then accepts loopback clients only.
+// New builds the API server. An empty token enables the tokenless mode:
+// the auth middleware then accepts loopback clients only.
 func New(cfg Config, token string) *Server {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -86,7 +86,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // auth enforces "Authorization: Bearer <token>" (constant-time
-// compare). Without a configured token (TODO 15, optional auth) only
+// compare). Without a configured token only
 // loopback clients are served: kubectl port-forward dials from inside
 // the pod network namespace (127.0.0.1), while direct cluster traffic
 // to the pod IP carries a non-loopback RemoteAddr and is rejected.
@@ -161,7 +161,7 @@ type RebootResponse struct {
 
 // Entry is one node's reboot state as rendered by GET /reboots. The
 // lifecycle fields come from the four annotations; Ready comes from
-// Node.status (PLAN 3.9).
+// Node.status (M1 §3.9).
 type Entry struct {
 	Node        string   `json:"node"`
 	State       string   `json:"state"`
@@ -302,7 +302,7 @@ func entry(n *kube.Node) (Entry, bool) {
 
 // --- DELETE /api/v1/reboots/{node} ----------------------------------------
 
-// deleteReboot clears the four annotations (PLAN 3.9). Per-state
+// deleteReboot clears the four annotations (M1 §3.9). Per-state
 // semantics on the FRESH node each attempt; on 409 it re-reads and
 // re-evaluates (the state may have moved out of draining).
 func (s *Server) deleteReboot(w http.ResponseWriter, r *http.Request) {
@@ -326,14 +326,14 @@ func (s *Server) deleteReboot(w http.ResponseWriter, r *http.Request) {
 		var patch map[string]any
 		switch {
 		case st.State.ParseError != "":
-			// Guaranteed escape (3.3.3): uniform clear, no auto-uncordon.
+			// Guaranteed escape (M1 §3.3.3): uniform clear, no auto-uncordon.
 			patch = nodestate.ClearPatch(node.Metadata.ResourceVersion, false)
 		case st.State.State == nodestate.Draining:
 			writeErr(w, http.StatusConflict, "Conflict", "in-flight drain is not interruptible")
 			return
 		case st.State.State == nodestate.Rebooting || st.State.State == nodestate.Completed || st.State.State == nodestate.Failed:
 			// Passed draining: the controller may have cordoned. Uncordon
-			// only when cordonedPrev is KNOWN absent (3.3.2).
+			// only when cordonedPrev is KNOWN absent (M1 §3.3.2).
 			patch = nodestate.ClearPatch(node.Metadata.ResourceVersion, cordonedPrevKnownAbsent(st))
 		default: // Requested: the cordon, if any, is the operator's.
 			patch = nodestate.ClearPatch(node.Metadata.ResourceVersion, false)

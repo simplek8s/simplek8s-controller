@@ -1,6 +1,6 @@
 package updatecore
 
-// Bootloader entry writers (PLAN-M2 3.7 step 5), ported from the
+// Bootloader entry writers (M2 §3.7 step 5), ported from the
 // reference project's syslinux/rpi writers and extended for the
 // distro's GRUB menu (grub/grub.cfg; syslinux stays for legacy
 // images). They point the partition's bootloader default at a staged

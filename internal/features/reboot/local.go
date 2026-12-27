@@ -21,7 +21,7 @@ func startCommand(ctx context.Context, cmd []string) error {
 }
 
 // runLocal is the executor role: this pod manages the reboot of its own
-// node only, and only while the node is rebooting (PLAN 3.5 step 5).
+// node only, and only while the node is rebooting (M1 §3.5 step 5).
 // All writes are conditional and re-read the node first; otherwise
 // nothing is written.
 func (f *Feature) runLocal(ctx context.Context) {
@@ -40,7 +40,7 @@ func (f *Feature) runLocal(ctx context.Context) {
 		})
 
 	case execInfo.ParseError != "":
-		// Corrupt exec: the checks simply do not run until fixed (3.3.3).
+		// Corrupt exec: the checks simply do not run until fixed (M1 §3.3.3).
 		f.noteEvent("corrupt-exec:"+f.cfg.NodeName, f.cfg.NodeName, "CorruptRebootExec",
 			"reboot-exec annotation is unparseable; issue/confirm checks are paused until it is repaired or the node is cleared with DELETE /reboots/"+f.cfg.NodeName, true, true)
 
@@ -168,7 +168,7 @@ func (f *Feature) issueReboot() {
 
 // localFailed marks the node failed (local pod's two failed paths).
 // Conditional: only while the node is still rebooting; the loser of a
-// race writes nothing (3.3.2).
+// race writes nothing (M1 §3.3.2).
 func (f *Feature) localFailed(ctx context.Context, errMsg string) {
 	now := f.cfg.Now()
 	err := nodestate.PatchTransition(ctx, f.kube, f.cfg.NodeName, 3, func(fresh *kube.Node) (map[string]any, bool) {

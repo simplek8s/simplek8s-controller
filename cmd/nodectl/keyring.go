@@ -4,7 +4,7 @@ import (
 	_ "embed"
 )
 
-// embeddedPubring is the distro signing keyring (PLAN-M6 D13): the
+// embeddedPubring is the distro signing keyring (PLAN.md §4.5 D13): the
 // GPG default for release index verification. The keyring now lives
 // only here and in the controller image — the distro copy and the
 // legacy `simplek8s-update` tool are gone (PLAN.md §5, 2026-09-25).

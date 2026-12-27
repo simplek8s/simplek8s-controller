@@ -3,9 +3,10 @@
 //
 // Accepted set — Vixie cron as documented in FreeBSD crontab(5), plus
 // the controller's `@every <duration>` extension, nothing else:
-// 5-field cron (names allowed), the Vixie `@` schedules,
-// `@every <duration>`, and the Vixie numeric `@<seconds>` form (alias
-// for `@every <N>s`). Rejected: `@reboot`, 6-field expressions,
+// 5-field cron (names allowed), the Vixie `@` schedules plus
+// `@every_minute`/`@every_second`, `@every <duration>`, and the Vixie
+// numeric `@<seconds>` form (alias for `@every <N>s`). Rejected:
+// `@reboot`, 6-field expressions,
 // weekday `@` aliases, unknown `@` names, empty strings, out-of-range
 // values, and `?`.
 //

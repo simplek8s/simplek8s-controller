@@ -5,7 +5,7 @@ import (
 )
 
 // Legacy arm64 lineage: a node carrying *.arm64.efi files resolves
-// flavor arm64 and updates within its (old) artifacts (PLAN-M5 §3.6).
+// flavor arm64 and updates within its (old) artifacts (PLAN.md §3.12).
 func TestLegacyArm64LineageUpdates(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202501010000 (amd64)",
 		map[string]string{"simplek8s.org/next-kernel": "202501010000"},

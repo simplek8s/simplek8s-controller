@@ -1,6 +1,6 @@
 package update
 
-// Goal provenance (PLAN.md §3.4, decision 35): a managed goal is
+// Goal provenance (PLAN.md §4.3 D35): a managed goal is
 // superseded by the newest verified release; a pinned goal freezes
 // automatic staging (quiescent anchor included) until the operator
 // releases it; an unknown marker is not a pin and is stamped by the next

@@ -1,7 +1,7 @@
 package updatecore
 
-// Deployed marker (M10): a hidden file at the boot-partition root that
-// records the verified image checksum whose kernel + managed payload
+// Deployed marker (PLAN.md §3.17): a hidden file at the boot-partition
+// root that records the verified image checksum whose kernel + managed payload
 // were written completely. The controller uses it to distinguish "the
 // kernel file exists" from "the release was fully staged"; stagePartition
 // writes it last and removes it before rewriting payload files.

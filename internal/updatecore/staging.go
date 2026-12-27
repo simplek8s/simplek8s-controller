@@ -1,6 +1,6 @@
 package updatecore
 
-// Staging orchestration (PLAN-M2 3.7). stagePartition runs on an
+// Staging orchestration (M2 §3.7). stagePartition runs on an
 // already-mounted partition root (the physical mount/discovery lives in
 // PhysicalStore), so the whole flow — idempotency, download + verify,
 // zstd extract, capacity pre-check, copy, bootloader entry, purge — is
@@ -31,7 +31,7 @@ type StageRequest struct {
 	Running         string // running ts (never deleted)
 	Bootloader      BootloaderType
 	// NoRepoint stages without re-pointing the bootloader default
-	// (PLAN-M6 `update --next-kernel=false`). Default false keeps
+	// (PLAN.md §3.13 `update --next-kernel=false`). Default false keeps
 	// the controller behavior (always re-point).
 	NoRepoint bool
 	// DryRun prints the plan (download to scratch for exact sizing)
@@ -41,7 +41,7 @@ type StageRequest struct {
 	// session (capacity pre-check and retention), on top of the
 	// running version, the staged version and the bootloader default.
 	// The supersede path protects the goal it is replacing so a failed
-	// goal RMW always has a re-point target (PLAN.md §3.4, decision 35).
+	// goal RMW always has a re-point target (PLAN.md §4.3 D35).
 	Protect []string
 }
 
@@ -67,7 +67,7 @@ func kernelStoredName(ts, arch string) string {
 }
 
 // ownFlavorEntries drops kernels whose arch differs from the staging
-// flavor (PLAN-M5 §3.4: purge never touches foreign-flavor files).
+// flavor (PLAN.md §3.12: purge never touches foreign-flavor files).
 func ownFlavorEntries(entries []kernelEntry, flavor string) []kernelEntry {
 	out := make([]kernelEntry, 0, len(entries))
 	for _, e := range entries {
@@ -96,7 +96,7 @@ func listPartitionVersions(partRoot, dir string) ([]string, error) {
 // protectedSet is the set of ts that must never be purged: the running
 // version, the version being staged (it becomes the new default), the
 // current bootloader default, and every version the request explicitly
-// protects (the goal a supersede is replacing, PLAN.md §3.4 decision 35).
+// protects (the goal a supersede is replacing, PLAN.md §4.3 D35).
 func protectedSet(req StageRequest, partRoot string) map[string]bool {
 	s := make(map[string]bool)
 	if req.Running != "" {
@@ -332,7 +332,7 @@ func setStagedDefault(req StageRequest, partRoot, dir, stored string, log Logger
 }
 
 // stageDryRun reports the exact staging plan without touching the
-// partition (PLAN-M6 `--dry-run`): the artifact was already
+// partition (PLAN.md §3.13 `--dry-run`): the artifact was already
 // downloaded + extracted to scratch, so sizes and purge previews are
 // exact. Read-only on the partition (statfs + listings).
 func stageDryRun(log Logger, req StageRequest, partRoot, dir, stored string, kernelSize int64, payload []payloadFile) error {

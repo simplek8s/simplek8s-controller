@@ -10,11 +10,11 @@ import (
 )
 
 // reconcileBootloader implements the change-triggered bootloader
-// reconciliation (PLAN.md §3.7) plus the state re-arm riding it (§3.4
-// decision 14, case 1) and the malformed-goal correction (§3.10 path
-// 1). It is always ungated — it runs regardless of updates.windows
-// and updates.mode: it never touches the release repository, only the
-// partition, and it exists to honor the operator's own edits.
+// reconciliation (PLAN.md §3.7) plus the state re-arm riding it
+// (§4.3 D14, case 1) and the malformed-goal correction (§3.10 path
+// 1). It is always ungated — it runs regardless of updates.windows:
+// it never touches the release repository, only the partition, and it
+// exists to honor the operator's own edits.
 //
 // Mount discipline: the partition is mounted only on pod start
 // (unknown applied value) or on a goal change; steady state is zero
@@ -74,7 +74,7 @@ func (f *Feature) reconcileBootloader(ctx context.Context, node *kube.Node, boot
 	if !ok {
 		return false
 	}
-	// Re-arm case 1 rides transitions only (decision 34): a goal
+	// Re-arm case 1 rides transitions only (§4.3 D34): a goal
 	// change, or a re-point that changed DEFAULT. A no-op observation
 	// — pod start rediscovering the applied goal — never re-arms, so
 	// a completed mismatch resting state survives pod restarts.
@@ -139,7 +139,7 @@ func (f *Feature) safeState(ctx context.Context, running, flavor string) (target
 	if err != nil {
 		return "", false, err
 	}
-	// Own-flavor files only (PLAN-M5 §3.4).
+	// Own-flavor files only (PLAN.md §3.12).
 	set := make(map[string]bool, len(local))
 	var newest string
 	for _, name := range local {

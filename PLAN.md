@@ -1578,7 +1578,7 @@ BareMetalHost `reboot.metal3.io`).
 
 - **Contract**: `simplek8s.org/reboot-at` on a Node holds either the
   literal `now` or an RFC3339 timestamp with a zero UTC offset. It is
-  separate from the four lifecycle annotations in §3.3 and has no JSON
+  separate from the four lifecycle annotations (M1 §3.3) and has no JSON
   payload; there is one pending schedule per Node. `now` is admitted on
   the next leader cycle, and a timestamp is due when `now >= at` (past
   timestamps are due). A Node joining after the annotation was applied

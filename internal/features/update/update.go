@@ -1,7 +1,7 @@
-// Package update implements the distro-update feature (PLAN-M2): the
+// Package update implements the distro-update feature (PLAN.md §3.4): the
 // per-node release check (verified index), next-kernel bootstrap and
 // anchoring, defensive re-staging detection, and the update events.
-// Physical staging (mount, download, extract, bootloader) is M3; the
+// Physical staging (mount, download, extract, bootloader) is M2 §3.7; the
 // local boot store is injected so the logic is testable standalone.
 package update
 
@@ -29,7 +29,7 @@ type BootStore interface {
 	Versions(ctx context.Context) ([]string, error)
 	Stage(ctx context.Context, req updatecore.StageRequest) error
 	// Kernels lists staged kernel basenames (with flavor part), for
-	// flavor resolution (PLAN-M5 §3.1). Foreign (non-matching) files
+	// flavor resolution (PLAN.md §3.12). Foreign (non-matching) files
 	// are omitted.
 	Kernels(ctx context.Context) ([]string, error)
 	// EnsureBootGoal verifies version's kernel file is present on the
@@ -37,7 +37,7 @@ type BootStore interface {
 	// mount, compare, re-point if needed, sync, unmount — in one
 	// session (PLAN.md §3.4 ordering invariant, §3.7). ErrGoalAbsent
 	// (nothing written) when the file is missing. It reports whether
-	// it re-pointed: re-arm rides transitions only (decision 34).
+	// it re-pointed: re-arm rides transitions only (§4.3 D34).
 	EnsureBootGoal(ctx context.Context, version, arch string) (repointed bool, err error)
 	// Deployed reports the image checksum recorded by the last complete
 	// payload sync on the boot partition ("" when unsynced/absent).
@@ -46,7 +46,7 @@ type BootStore interface {
 
 // Config carries the update feature's settings. Feature tuning
 // (updates.* keys) comes from the per-cycle feature Config snapshot
-// (PLAN-M2 3.2).
+// (PLAN.md §3.2).
 type Config struct {
 	// NodeName is the node this pod is bound to.
 	NodeName string
@@ -63,7 +63,7 @@ type Config struct {
 	HTTPClient *http.Client
 	// PlanConfigMapNamespace/PlanConfigMapName locates a leftover
 	// M2 plan ConfigMap for the self-cleaning migration delete
-	// (PLAN.md §3.4 decision 15). Empty disables the cleanup.
+	// (PLAN.md §4.3 D15). Empty disables the cleanup.
 	PlanConfigMapNamespace string
 	PlanConfigMapName      string
 	Now                    func() time.Time
@@ -85,13 +85,13 @@ type Feature struct {
 	availSeen  map[string]bool // versions for which UpdateAvailable fired
 	skipLogged bool            // master-switch skip already logged at Info (edge-triggered rate limit)
 	// deferLogged rate-limits the "newest release deferred" Info log
-	// once per (latest, goal, reason) (PLAN.md §3.8, decision 35).
+	// once per (latest, goal, reason) (PLAN.md §4.3 D35).
 	deferLogged map[string]bool
 	// lastGoal/goalKnown is the last next-kernel value the bootloader
 	// was reconciled to (§3.7 change detection, in-memory).
 	lastGoal  string
 	goalKnown bool
-	// flavor/flavorKnown is the resolved board flavor (PLAN-M5 §3.1),
+	// flavor/flavorKnown is the resolved board flavor (PLAN.md §3.12),
 	// cached per pod lifetime. A mid-life mix is Warn-logged, not
 	// adopted (mixWarned).
 	flavor       string
@@ -102,7 +102,7 @@ type Feature struct {
 	// for the UpdateApplied transition edge (§3.4 verification).
 	nonQuiescent map[string]string
 	// wasLeader tracks the last locally observed leadership belief for
-	// the migration-cleanup acquisition edge (decision 15). Updated on
+	// the migration-cleanup acquisition edge (PLAN.md §4.3 D15). Updated on
 	// every local cycle (leader or not); read on the leader path.
 	// plansCleaned remembers the done cleanup for the pod lifetime;
 	// startCleaned the pod-start one-shot.
@@ -150,7 +150,7 @@ func New(e *engine.Engine, cfg Config) *Feature {
 // RunLocal implements engine.LocalFunc (every pod, own node).
 func (f *Feature) RunLocal(ctx context.Context) {
 	// Leadership belief for the migration-cleanup acquisition edge,
-	// plus the pod-start one-shot (decision 15, decision 26).
+	// plus the pod-start one-shot (PLAN.md §4.3 D15/D26).
 	f.mu.Lock()
 	f.wasLeader = f.leas.Leader()
 	start := !f.startCleaned
@@ -192,7 +192,7 @@ func (f *Feature) RunLocal(ctx context.Context) {
 	// below with no HTTP fetch and no partition mount — but never the
 	// enqueue at the end (it has its own reboots-window gate).
 	if cron.WindowsOpen(fc.UpdateWindows, fc.UpdateWindowGrace, now) {
-		// One check per occurrence (PLAN.md §3.4, decision 21): the
+		// One check per occurrence (PLAN.md §4.3 D21): the
 		// newest occurrence at or before now, claimed with a
 		// conditional RMW BEFORE fetching so pod restarts never
 		// re-fetch a claimed occurrence. The claim persists in the
@@ -225,7 +225,7 @@ func (f *Feature) RunLocal(ctx context.Context) {
 			return
 		}
 	}
-	// Pod-side reboot enqueue (PLAN.md §3.4, decision 31).
+	// Pod-side reboot enqueue (PLAN.md §4.3 D31).
 	f.maybeEnqueue(ctx, node, fc, now)
 }
 
@@ -262,7 +262,7 @@ func (f *Feature) claimCheck(ctx context.Context, node *kube.Node, occ time.Time
 	return true
 }
 
-// --- Bootstrap (PLAN-M2 3.5): annotation absent, local pod -----------
+// --- Bootstrap (M2 §3.5): annotation absent, local pod -----------
 
 // bootstrap anchors next-kernel when absent: (1) running version
 // present locally -> running; (2) running not present -> newest local;
@@ -310,7 +310,7 @@ func (f *Feature) bootstrap(ctx context.Context, node *kube.Node) bool {
 	return true
 }
 
-// --- Staging (PLAN-M2 3.7) --------------------------------------------
+// --- Staging (M2 §3.7) --------------------------------------------
 
 // maybeStage ensures the versions this node needs are on its boot
 // partition, using the verified index from a successful check. It (1)
@@ -368,7 +368,7 @@ func (f *Feature) scanBootState(ctx context.Context, arch string) (map[string]bo
 	if err != nil {
 		return nil, "", false
 	}
-	// Own-flavor files only (PLAN-M5 §3.4): foreign flavors are never
+	// Own-flavor files only (PLAN.md §3.12): foreign flavors are never
 	// staged, purged around, or treated as present.
 	localSet := make(map[string]bool, len(local))
 	for _, name := range local {
@@ -399,7 +399,7 @@ func (f *Feature) stageAnchoredGoal(ctx context.Context, node *kube.Node, fc con
 		need = true
 	}
 	if need && f.stageOne(ctx, node, fc, res, goal) && f.rearmIfCompleted(ctx, node.Metadata.Name) {
-		// Staging completed a pre-pinned version (§3.4 decision 14, case 2).
+		// Staging completed a pre-pinned version (§4.3 D14, case 2).
 		dirty = true
 	}
 	return dirty, false
@@ -449,7 +449,7 @@ func (f *Feature) stageNewestRelease(ctx context.Context, node *kube.Node, fc co
 	if !synced(res.Latest) && f.stageOne(ctx, node, fc, res, res.Latest) {
 		if f.anchor(ctx, node, res.Latest, running) {
 			// A fresh-stage anchor changes the goal to a well-formed present
-			// version: re-arm per the normal rule (§3.4 decision 14, case 1).
+			// version: re-arm per the normal rule (§4.3 D14, case 1).
 			dirty = true
 			f.rearmIfCompleted(ctx, node.Metadata.Name)
 		} else if ui.NextKernel == res.Latest && f.rearmIfCompleted(ctx, node.Metadata.Name) {
@@ -461,7 +461,7 @@ func (f *Feature) stageNewestRelease(ctx context.Context, node *kube.Node, fc co
 }
 
 // stageHeldGoal handles a node whose goal is not the running version
-// (PLAN.md §3.4, decision 35): a managed goal is superseded by the
+// (PLAN.md §4.3 D35): a managed goal is superseded by the
 // newest verified release (the goal moves only after DEFAULT does, so
 // the pair never disagrees); a pinned or unknown-marker goal, or one
 // whose reboot is in flight/resting, keeps ownership and is logged
@@ -501,7 +501,7 @@ func heldGoal(ui *nodestate.UpdateInfo, running string) bool {
 }
 
 // supersede moves a managed goal to the newest verified release
-// (PLAN.md §3.4, decision 35). Order is the ordering invariant: stage
+// (PLAN.md §4.3 D35). Order is the ordering invariant: stage
 // (writes DEFAULT), EnsureBootGoal (idempotent; the "already staged"
 // short circuit precedes the re-point), and only then one conditional
 // RMW on both keys. It reports whether the goal moved; a declined
@@ -609,7 +609,7 @@ func indexHas(res CheckResult, ts, arch string) bool {
 // returns true on success; a failure fires a rate-limited
 // UpdateStagingSkipped (no annotation change, no cluster impact).
 // protect names extra versions the purge must keep (the goal a supersede
-// is replacing, PLAN.md §3.4 decision 35).
+// is replacing, PLAN.md §4.3 D35).
 func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Config, res CheckResult, v string, protect ...string) bool {
 	artifact := updatecore.ImageArtifactName(v, res.Arch)
 	checksum, ok := res.Sums[artifact]
@@ -642,10 +642,10 @@ func (f *Feature) stageOne(ctx context.Context, node *kube.Node, fc config.Confi
 }
 
 // anchor sets next-kernel := version when the node is quiescent (writer
-// discipline, PLAN-M2 3.5): a held/re-pinned value is never clobbered.
-// The M2 reboot-eligible plan trigger is abolished (PLAN.md §3.4
-// decision 12): the anchor carries no trigger — pod-side enqueue
-// replaces it. It reports whether the patch landed.
+// discipline, PLAN.md §3.6): a held/re-pinned value is never clobbered.
+// The M2 reboot-eligible plan trigger is abolished (PLAN.md §4.3 D26):
+// the anchor carries no trigger — pod-side enqueue replaces it. It
+// reports whether the patch landed.
 func (f *Feature) anchor(ctx context.Context, node *kube.Node, version, running string) bool {
 	build := nodestate.NextKernelBuild(version, nodestate.PrecondAnchor(running))
 	if err := nodestate.PatchTransition(ctx, f.kube, node.Metadata.Name, 3, build); err != nil {
@@ -658,7 +658,7 @@ func (f *Feature) anchor(ctx context.Context, node *kube.Node, version, running 
 	return true
 }
 
-// --- Check (PLAN-M2 3.6) ------------------------------------------------
+// --- Check (M2 §3.6) ------------------------------------------------
 
 // doCheck runs the verified release check and applies its events:
 // UpdateAvailable (once per version) or a rate-limited UpdateCheckError.

@@ -61,11 +61,11 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata
 # controller events, all in the "default" namespace (Node is a
 # cluster-scoped subject): reboots (RebootDraining, RebootIssued,
 # RebootCommandIssued, RebootCompleted, RebootFailed, PDBBlocked,
-# DrainSkippedNodeBound, QueuePaused, QueueHeldNotReady,
-# CorruptRebootState, NodeDisappeared, UncordonBlocked, RebootAtHeld,
-# RebootAtInvalid) and updates
-# (UpdateAvailable, UpdateStaged, UpdateStagingSkipped, UpdateApplied,
-# UpdateMismatch, UpdateGoalCorrected, UpdateHeldWindow, QueueHeldWindow).
+# DrainSkippedNodeBound, QueuePaused, QueueHeldNotReady, QueueHeldWindow,
+# CorruptRebootState, CorruptRebootExec, NodeDisappeared, UncordonBlocked,
+# NoValidLeader, RebootAtHeld, RebootAtInvalid) and updates
+# (UpdateAvailable, UpdateStaged, UpdateStagingSkipped, UpdateCheckError,
+# UpdateApplied, UpdateMismatch, UpdateGoalCorrected, UpdateHeldWindow).
 kubectl -n default get events --sort-by=.metadata.creationTimestamp
 kubectl -n default get events --field-selector "involvedObject.name=node-1"
 
@@ -211,7 +211,7 @@ typo never crashes the controller.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `reboots.max-concurrent` | `1` | in-flight reboot nodes at once (hard limit 1 for control planes) |
-| `reboots.on-failure` | `pause` | `pause`: queue halts while any node is `failed` (clear with DELETE). `continue`: a drain timeout proceeds to reboot anyway |
+| `reboots.on-failure` | `pause` | `pause`: queue halts while any node is `failed` (clear with DELETE). `continue`: the queue keeps admitting despite `failed` nodes |
 | `reboots.drain-timeout` | `10m` | wall-clock cap on the drain phase |
 | `reboots.issue-grace` | `15m` | window to re-issue the reboot command after a crash between the annotation patch and `nsenter`; if the boot ID is still unchanged after it, the node goes to `failed` |
 | `updates.url` | `https://dl.simplek8s.org/simplek8s/stable` | release repo (root of `SHA256SUMS` + `SHA256SUMS.gpg`). Overridable per node with the `simplek8s.org/update-url` annotation |
@@ -383,7 +383,7 @@ running (reach it by IP over ssh, as root); the procedure below only
 restores *updates*, not bootability — a node that cannot boot must be
 reimaged instead. One time per node, no pod restart needed (failure is
 never cached; detection adopts the files on the next cycle — proven
-live, PLAN-M5 F5):
+live, PLAN.md §7.5 F5):
 
 ```sh
 # 1. Mount the boot partition (PARTLABEL first; MBR layouts like the
@@ -525,7 +525,7 @@ kubectl annotate nodes --all simplek8s.org/reboot-at-
   node: `DELETE /api/v1/reboots/<node>`.
 - **Drain stuck**: evictions can wait for `terminationGracePeriodSeconds`
   and PDBs. Escape hatches: wait out `reboots.drain-timeout` (node goes
-  to `failed` under `pause`, or proceeds under `continue`), or clear all
+  to `failed` either way — `pause` halts the queue, `continue` lets other nodes proceed), or clear all
   four annotations by hand **and** `kubectl uncordon <node>`:
 
   ```sh
@@ -604,6 +604,8 @@ Layout:
 ```text
 cmd/simplek8s-controller/   entrypoint (flags, env, wiring)
 cmd/nodectl/                local-node admin CLI (see nodectl.md)
+internal/admission/          shared per-node admission checks (API + reboot-at)
+internal/cron/               maintenance-window schedule parser + openness
 internal/config/            flat-key ConfigMap config (defaults, last-valid-wins)
 internal/kube/              stdlib REST client + minimal K8s types
 internal/nodestate/         node annotations: schema, parse, patches
@@ -613,6 +615,7 @@ internal/features/update/   release check (verified index), staging, bootloader 
 internal/updatecore/        code shared with nodectl (no kube imports)
 internal/api/               HTTP API (token auth, reboots endpoints)
 internal/kubetest/          fake API server for tests (stdlib only)
+internal/planrefs/           guard test: comment PLAN.md refs must resolve
 chart/                      Helm chart (ServiceAccount, RBAC, ConfigMap,
                             DaemonSet, optional Secret)
 ```

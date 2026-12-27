@@ -69,7 +69,7 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Reboot tuning comes from the flat-key ConfigMap (PLAN-M2 3.2);
+	// Reboot tuning comes from the flat-key ConfigMap (PLAN.md §3.2);
 	// the harness publishes it and drives one engine cycle so the
 	// feature config snapshot is resolved before the test manipulates
 	// nodes directly.

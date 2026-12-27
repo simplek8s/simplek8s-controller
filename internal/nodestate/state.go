@@ -1,7 +1,7 @@
 // Package nodestate implements the four-annotation reboot state model on
-// Node objects (PLAN 3.3): parse (tolerant of corruption), serialize,
+// Node objects (M1 §3.3): parse (tolerant of corruption), serialize,
 // the RMW discipline for the shared reboot-status annotation, and the
-// conditional-transition patch discipline (3.3.2).
+// conditional-transition patch discipline (M1 §3.3.2).
 package nodestate
 
 import (
@@ -14,7 +14,7 @@ import (
 	"github.com/simplek8s/simplek8s-controller/internal/kube"
 )
 
-// Annotation keys (PLAN 3.3). A node participates in the reboot lifecycle
+// Annotation keys (M1 §3.3). A node participates in the reboot lifecycle
 // iff reboot-state is present.
 const (
 	AnnState   = "simplek8s.org/reboot-state"
@@ -40,7 +40,7 @@ type StateInfo struct {
 	State      State
 	Since      time.Time
 	Raw        string
-	ParseError string // non-empty when present but corrupt (3.3.3)
+	ParseError string // non-empty when present but corrupt (M1 §3.3.3)
 }
 
 // RequestInfo is the parsed reboot-request annotation.
@@ -87,7 +87,7 @@ func (s *NodeState) InLifecycle() bool {
 }
 
 // InFlight reports whether the node holds a concurrency slot:
-// draining/rebooting, or a corrupt reboot-state (3.3.3: conservative).
+// draining/rebooting, or a corrupt reboot-state (M1 §3.3.3: conservative).
 func (s *NodeState) InFlight() bool {
 	if s.State == nil {
 		return false
@@ -99,7 +99,7 @@ func (s *NodeState) InFlight() bool {
 }
 
 // Parse decodes the four annotations tolerantly: a corrupt annotation never
-// panics; its fields render as absent and ParseError is set (3.3.3).
+// panics; its fields render as absent and ParseError is set (M1 §3.3.3).
 func Parse(annotations map[string]string) *NodeState {
 	return &NodeState{
 		State:   parseState(annotations),
@@ -151,7 +151,7 @@ func parseRequest(annotations map[string]string) *RequestInfo {
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		ri.ParseError = "unparseable reboot-request"
 		// force defaults to false: never assume force from a corrupt
-		// annotation (3.3.3).
+		// annotation (M1 §3.3.3).
 	} else {
 		ri.ID, ri.By, ri.Force = v.ID, v.By, v.Force
 	}
@@ -206,7 +206,7 @@ func parseStatus(annotations map[string]string) *StatusInfo {
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		si.ParseError = "unparseable reboot-status"
 		// fields render as absent; cordonedPrev is UNREADABLE, which
-		// callers must treat as "do not uncordon" (3.3.2).
+		// callers must treat as "do not uncordon" (M1 §3.3.2).
 	} else {
 		si.BlockedBy = v.BlockedBy
 		si.Error = v.Error
@@ -281,7 +281,7 @@ func StatusValue(s StatusInfo) string {
 }
 
 // MergeStatus is the RMW step for the shared reboot-status annotation
-// (3.3.2): parse the fresh value, apply only the caller's field changes,
+// (M1 §3.3.2): parse the fresh value, apply only the caller's field changes,
 // re-serialize. A corrupt fresh value renders as all fields absent.
 func MergeStatus(freshRaw string, mutate func(*StatusInfo)) string {
 	si := &StatusInfo{Present: freshRaw != ""}
@@ -316,7 +316,7 @@ func annotationsPatch(rv string, anns map[string]any) map[string]any {
 	}
 }
 
-// AdmissionPatch (API, PLAN 3.3.2): fresh requested state + fresh request,
+// AdmissionPatch (API, M1 §3.9): fresh requested state + fresh request,
 // exec and status cleared atomically.
 func AdmissionPatch(rv string, since time.Time, reqID, by string, force bool) map[string]any {
 	return annotationsPatch(rv, map[string]any{
@@ -327,7 +327,7 @@ func AdmissionPatch(rv string, since time.Time, reqID, by string, force bool) ma
 	})
 }
 
-// EnqueueControllerBuild (update pod, PLAN.md §3.4 decision 31):
+// EnqueueControllerBuild (update pod, PLAN.md §4.3 D31):
 // reboot-state := requested with a controller-issued request
 // (requestedBy "controller", fresh id, force false — the same
 // four-annotation state the M1 API writes), only when the fresh state
@@ -352,10 +352,10 @@ func EnqueueControllerBuild(since time.Time, reqID, goal, running string) BuildF
 	}
 }
 
-// RearmBuild (update pod, PLAN.md §3.4 decision 14): clear a completed
+// RearmBuild (update pod, PLAN.md §4.3 D14): clear a completed
 // M1 state so the next version can be attempted. Absent is a no-op
 // skip (nothing to clear); failed is never cleared (operator alarm —
-// it exits only via DELETE, decision 30); anything else is left alone.
+// it exits only via DELETE (§4.3 D30); anything else is left alone.
 func RearmBuild() BuildFunc {
 	return func(node *kube.Node) (map[string]any, bool) {
 		st := Parse(node.Metadata.Annotations)
@@ -407,7 +407,7 @@ func ToCompletedPatch(rv string, now time.Time) map[string]any {
 }
 
 // ToFailedPatch (orchestrator or local pod): state + error in the SAME
-// patch (3.3.2: whoever wins the state patch owns the error).
+// patch (M1 §3.3.2: whoever wins the state patch owns the error).
 func ToFailedPatch(rv string, now time.Time, freshStatusRaw, errMsg string) map[string]any {
 	status := MergeStatus(freshStatusRaw, func(s *StatusInfo) {
 		s.Error = errMsg
@@ -432,7 +432,7 @@ func IssuedExecPatch(rv string, e ExecInfo) map[string]any {
 	})
 }
 
-// ClearPatch (any pod, PLAN 3.3.2): all four keys to null in one patch;
+// ClearPatch (any pod, M1 §3.9): all four keys to null in one patch;
 // unschedulable=false only per the caller's rule.
 func ClearPatch(rv string, uncordon bool) map[string]any {
 	p := annotationsPatch(rv, map[string]any{
@@ -447,7 +447,7 @@ func ClearPatch(rv string, uncordon bool) map[string]any {
 	return p
 }
 
-// StatusPatch (orchestrator): RMW write of reboot-status only (3.3.2).
+// StatusPatch (orchestrator): RMW write of reboot-status only (M1 §3.3.2).
 // Used for the per-cycle blockedBy update while requested.
 func StatusPatch(rv string, freshRaw string, mutate func(*StatusInfo)) map[string]any {
 	status := MergeStatus(freshRaw, mutate)
@@ -465,7 +465,7 @@ func UncordonPatch(rv string) map[string]any {
 	}
 }
 
-// --- Conditional-transition patching (3.3.2) -----------------------------
+// --- Conditional-transition patching (M1 §3.3.2) -----------------------------
 
 // ErrAbort is returned when, on a fresh re-read, the transition's
 // precondition no longer holds: nothing is written.
@@ -480,7 +480,7 @@ type BuildFunc func(node *kube.Node) (map[string]any, bool)
 // applies the returned merge-patch. On 409 it re-reads and re-evaluates
 // build against the fresh node (immediately, within the caller's cycle)
 // up to maxAttempts; when build reports the precondition no longer holds
-// it aborts with ErrAbort without writing (3.3.2, failed-vs-failed and
+// it aborts with ErrAbort without writing (M1 §3.3.2, failed-vs-failed and
 // failed-vs-completed races).
 func PatchTransition(ctx context.Context, c *kube.Client, nodeName string, maxAttempts int, build BuildFunc) error {
 	if maxAttempts <= 0 {

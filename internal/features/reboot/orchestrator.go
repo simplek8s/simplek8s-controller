@@ -20,7 +20,7 @@ type view struct {
 	cp    bool
 }
 
-// runOrchestrator is the leader-only cycle (PLAN 3.4/3.5).
+// runOrchestrator is the leader-only cycle (M1 §3.4/§3.5).
 func (f *Feature) runOrchestrator(ctx context.Context) {
 	nodes, pods, pdbs, ok := f.loadCycleInputs(ctx)
 	if !ok {
@@ -152,7 +152,7 @@ func (f *Feature) pdbBlocks(ctx context.Context, v *view, pdbs []kube.PodDisrupt
 // admitOne performs one admission transition; it reports whether the
 // admission loop should stop for this cycle.
 func (f *Feature) admitOne(ctx context.Context, v *view, now time.Time) bool {
-	// Lease re-validated before every transition patch (3.1).
+	// Lease re-validated before every transition patch (M1 §3.1).
 	if !f.leas.VerifyOwnership(ctx) {
 		f.log.Warn("lease ownership lost before transition; skipping admission")
 		return true
@@ -218,7 +218,7 @@ func admissionCounts(views []*view) (inFlight, cpInFlight int, anyFailed, queued
 }
 
 // sortQueue: oldest .since first, workers before control planes, then
-// node name (3.3.1).
+// node name (M1 §3.3.1).
 func sortQueue(queue []*view) {
 	sort.SliceStable(queue, func(i, j int) bool {
 		a, b := queue[i], queue[j]
@@ -240,7 +240,7 @@ func (f *Feature) manageNode(ctx context.Context, v *view, pods []kube.Pod, now 
 	}
 	if v.st.State.ParseError != "" {
 		// Corrupt reboot-state: holds a slot indefinitely, loud Event
-		// with both escapes (3.3.3).
+		// with both escapes (M1 §3.3.3).
 		f.noteEvent("corrupt:"+name, name, "CorruptRebootState",
 			"reboot-state annotation is unparseable; the node holds a concurrency slot until the operator repairs the annotation or clears it with DELETE /reboots/"+name+
 				". raw: "+v.st.State.Raw, true, true)
@@ -275,7 +275,7 @@ func (f *Feature) manageDraining(ctx context.Context, v *view, pods []kube.Pod, 
 
 // manageRebooting: NotReady observation + the completed evidence rule.
 // A rebooting node without reboot-exec has no completion evidence and
-// simply waits for the local pod to issue (3.3.1).
+// simply waits for the local pod to issue (M1 §3.3.1).
 func (f *Feature) manageRebooting(ctx context.Context, v *view, now time.Time) {
 	exec := v.st.Exec
 	if exec == nil || !exec.Present || exec.ParseError != "" {
@@ -322,7 +322,7 @@ func (f *Feature) transition(ctx context.Context, v *view, from nodestate.State,
 }
 
 // uncordonRule is the orchestrator's idempotent uncordon on
-// failed/completed (3.3.2): uncordon only nodes the controller cordoned
+// failed/completed (M1 §3.3.2): uncordon only nodes the controller cordoned
 // (cordonedPrev known absent); preserve the cordon (with a rate-limited
 // Event) when cordonedPrev is unreadable.
 func (f *Feature) uncordonRule(ctx context.Context, v *view) {
@@ -388,7 +388,7 @@ func (f *Feature) writeBlockedBy(ctx context.Context, v *view, blocked []string)
 }
 
 // observeDisappearances logs + Events nodes that left the cluster while
-// in-flight (3.4: never an error, never a hold; state is annotation-
+// in-flight (M1 §3.4: never an error, never a hold; state is annotation-
 // derived so no per-node memory survives for gone nodes).
 func (f *Feature) observeDisappearances(views []*view) {
 	alive := map[string]nodestate.State{}

@@ -289,7 +289,7 @@ func (h *updateHarness) eventCount(reason string) int {
 
 func (h *updateHarness) logs() string { return h.logBuf.String() }
 
-// --- Bootstrap (PLAN-M2 3.5) ------------------------------------------------
+// --- Bootstrap (M2 §3.5) ------------------------------------------------
 
 func TestBootstrapAnchorsRunning(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)", nil,
@@ -361,7 +361,7 @@ func TestClosedWindowsAreInert(t *testing.T) {
 	}
 }
 
-// --- Check + events (PLAN-M2 3.6/3.11) ---------------------------------------
+// --- Check + events (M2 §3.6/§3.11) ---------------------------------------
 
 func TestUpdateAvailableOncePerVersion(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",
@@ -483,7 +483,7 @@ func TestCheckErrorRateLimitedAndRecovers(t *testing.T) {
 	}
 }
 
-// --- Staging (PLAN-M2 3.7) -------------------------------------------------
+// --- Staging (M2 §3.7) -------------------------------------------------
 
 // TestStagesAvailableReleaseAndAnchors: a quiescent node with a newer
 // release available (not local) gets it staged AND anchored.
@@ -673,11 +673,11 @@ func TestStagingFailureFiresEventNoAnnotationChange(t *testing.T) {
 	}
 }
 
-// --- Reboot-eligible plan trigger (PLAN-M2 3.8) --------------------------
+// --- Reboot-eligible plan trigger (M2 §3.8) --------------------------
 
 // TestFreshFullStageSetsNoTrigger: a genuine fresh full-mode stage
 // anchors next-kernel but never sets the abolished reboot-eligible
-// plan trigger (PLAN.md §3.4 decision 12 — pod-side enqueue replaces
+// plan trigger (PLAN.md §4.3 D12 — pod-side enqueue replaces
 // it).
 func TestFreshFullStageSetsNoTrigger(t *testing.T) {
 	h := newUpdateHarness(t, "6.18.48-simplek8s-202601010000 (amd64)",

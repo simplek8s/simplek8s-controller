@@ -8,7 +8,7 @@ import (
 	"github.com/simplek8s/simplek8s-controller/internal/kube"
 )
 
-// Leader election constants (PLAN 3.10): renew every 10 s, takeover when
+// Leader election constants (M1 §3.10): renew every 10 s, takeover when
 // the lease's renewTime is stale for more than 30 s.
 const (
 	LeaseRenewInterval = 10 * time.Second
@@ -16,7 +16,7 @@ const (
 )
 
 // LeaseName is the global controller leader lease (generic: it leads the
-// controller, not the reboot feature — PLAN 3.1/decision 5).
+// controller, not the reboot feature — PLAN.md §4.1 D5).
 const LeaseName = "simplek8s-controller-leader"
 
 // LeaseState is the outcome of a lease sync.
@@ -35,7 +35,7 @@ const (
 // Leaser implements the coordination.k8s.io/v1 Lease protocol
 // (create / conditional renew / conditional acquire). A Lease is
 // coordination, not hard fencing: CanDecide/VerifyOwnership add the
-// mitigation required by PLAN 3.1/decision 12.
+// mitigation required by PLAN.md §4.1 D12.
 type Leaser struct {
 	c        *kube.Client
 	ns       string
@@ -168,7 +168,7 @@ func (l *Leaser) observeHolder(lease *kube.Lease) {
 }
 
 // belief reports the local belief while honoring the renewal deadline:
-// no decisions are made once the local renewal deadline expires (3.1).
+// no decisions are made once the local renewal deadline expires (M1 §3.1).
 func (l *Leaser) belief(now time.Time) LeaseState {
 	if l.amLeader && now.Sub(l.lastRenewed) <= LeaseStaleAfter {
 		return LeaseLeader
@@ -198,11 +198,11 @@ func (l *Leaser) Holder() string {
 }
 
 // CanDecide reports whether the local renewal deadline has not expired
-// (PLAN 3.1: the orchestrator stops making lifecycle decisions then).
+// (M1 §3.1: the orchestrator stops making lifecycle decisions then).
 func (l *Leaser) CanDecide() bool { return l.Leader() }
 
 // VerifyOwnership re-reads the lease and verifies holderIdentity before a
-// lifecycle transition patch (decision 12). It returns false when the
+// lifecycle transition patch (PLAN.md §4.1 D12). It returns false when the
 // lease is missing or not held by this pod.
 func (l *Leaser) VerifyOwnership(ctx context.Context) bool {
 	lease, err := l.c.GetLease(ctx, l.ns, l.name)

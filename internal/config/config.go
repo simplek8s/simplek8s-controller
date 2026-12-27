@@ -1,5 +1,5 @@
 // Package config resolves the controller's feature configuration from
-// the flat-key ConfigMap (PLAN-M2 3.2): feature-prefixed keys,
+// the flat-key ConfigMap (PLAN.md §3.2): feature-prefixed keys,
 // built-in defaults, last-valid-wins on invalid values, unknown keys
 // warned and ignored.
 package config
@@ -32,7 +32,7 @@ type Config struct {
 	UpdateWindowGrace     time.Duration
 }
 
-// Defaults is the built-in table (PLAN-M2 3.2, PLAN.md §3.2).
+// Defaults is the built-in table (PLAN.md §3.2).
 func Defaults() Config {
 	updateWindows, ok := parseScheduleList(`["@every 12h"]`)
 	if !ok {
@@ -57,7 +57,7 @@ func Defaults() Config {
 // ConfigMap is absent) over base (the last valid snapshot or
 // Defaults), returning the new snapshot and a warning per unknown or
 // invalid key. Invalid values keep base's value; the controller never
-// fails on a config typo (PLAN-M2 3.2).
+// fails on a config typo (PLAN.md §3.2).
 func Parse(base Config, data map[string]string) (Config, []string) {
 	out := base
 	var warns []string

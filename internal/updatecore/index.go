@@ -36,7 +36,7 @@ func ParseIndex(b []byte) (map[string]string, error) {
 	return out, nil
 }
 
-// Index files inside the release repo (PLAN-M2 3.6).
+// Index files inside the release repo (M2 §3.6).
 const (
 	IndexFile      = "SHA256SUMS"
 	IndexSignature = "SHA256SUMS.gpg"

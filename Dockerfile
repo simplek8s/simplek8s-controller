@@ -11,12 +11,12 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -o /out/simplek8s-controller ./cmd/simplek8s-controller
 
 # The base image must contain nsenter AND reboot (util-linux): alpine,
-# NOT distroless (PLAN 3.12).
+# NOT distroless (M1 §3.12).
 FROM alpine:3.20
 RUN apk add --no-cache util-linux
 COPY --from=build /out/simplek8s-controller /usr/local/bin/simplek8s-controller
 # Embedded GPG keyring (distro public key) — the default for release
-# index verification; an optional Secret overrides it (PLAN-M2 3.6/3.14).
+# index verification; an optional Secret overrides it (M2 §3.6/§3.14).
 # ADD reads the smudged (real) bytes from the build context, not the LFS
 # pointer.
 ADD keys/simplek8s-pubring.gpg /etc/simplek8s/pubring.gpg

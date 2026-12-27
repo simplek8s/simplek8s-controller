@@ -70,7 +70,7 @@ const (
 
 // localBuildNewer reports whether the running binary is a stamped
 // local build (releaseTS, Makefile CLI_LDFLAGS) newer than the
-// index's latest release (PLAN.md §3.14 D14): it is skipped, not
+// index's latest release (PLAN.md §3.14, §4.6 D14): it is skipped, not
 // downgraded. Unstamped binaries (releaseTS == "") keep today's
 // checksum-only behavior.
 func localBuildNewer(local, index string) bool {

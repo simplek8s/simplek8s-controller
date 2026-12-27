@@ -37,7 +37,7 @@ import (
 
 const (
 	// installSizeFloor is the minimum target size: 512M IMG plus
-	// room for /var (M8 D10, PLAN §7.8 I9).
+	// room for /var (PLAN.md §4.7 D10, §7.8 I9).
 	installSizeFloor = 1 << 30
 
 	// installCountdown is the cancellable pre-write delay (M8 D6).

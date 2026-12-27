@@ -82,7 +82,7 @@ func readFirst(paths ...string) (string, error) {
 }
 
 // detectFlavor resolves the board flavor from staged basenames,
-// device-tree and build arch (PLAN-M6 D8/D11). ok=false is fail-closed
+// device-tree and build arch (PLAN.md §4.5 D8/D11). ok=false is fail-closed
 // (exit 2), never a guess.
 func detectFlavor(kernels []string) (string, bool) {
 	model, compatible := deviceTree()

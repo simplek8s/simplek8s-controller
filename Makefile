@@ -27,11 +27,11 @@ build-simplek8s-controller:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o build/simplek8s-controller.$(TS).x86-64 ./cmd/simplek8s-controller
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o build/simplek8s-controller.$(TS).arm64 ./cmd/simplek8s-controller
 
-# nodectl node CLI (PLAN-M6): static binaries for both arches.
+# nodectl node CLI (PLAN.md §3.13): static binaries for both arches.
 CLI ?= nodectl
 
 # Stamp the channel release TS into the CLI binary (same TS as the
-# output filename, hence the published index; PLAN.md §3.14 D14):
+# output filename, hence the published index; PLAN.md §3.14, §4.6 D14):
 # a stamped local build newer than the index is skipped by
 # selfupdate instead of downgraded. Unstamped binaries keep the
 # checksum-only rule.
@@ -50,7 +50,7 @@ cli-keyring:
 	fi
 	@cp keys/simplek8s-pubring.gpg cmd/nodectl/pubring.gpg
 
-# No kube-coupled imports in the local-only CLI (PLAN-M6 reuse
+# No kube-coupled imports in the local-only CLI (PLAN.md §3.13 reuse
 # boundary, enforced by `go list`). Depends on cli-keyring so the
 # embedded file exists; a `go list` load failure fails the check
 # instead of passing vacuously.
@@ -58,7 +58,7 @@ cli-no-kube: cli-keyring
 	@deps=$$(go list -deps ./cmd/nodectl) || { echo "go list failed" >&2; exit 1; }; \
 	echo "$$deps" | grep -E 'internal/(kube|engine)' && { echo "cmd/nodectl imports kube-coupled packages" >&2; exit 1; } || true
 
-# Publish CLI binaries (PLAN-M6 D10 publish-nodectl, ported from the
+# Publish CLI binaries (PLAN.md §4.5 D10 publish-nodectl, ported from the
 # legacy simplek8s-update Makefile; recipe not yet run against the
 # live endpoint): upx + signed publish.json + upload.
 PUBLISH_URL ?= https://publisher.simplek8s.org/upload/simplek8s-nodectl

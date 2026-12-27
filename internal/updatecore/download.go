@@ -1,6 +1,6 @@
 package updatecore
 
-// Artifact download + integrity (PLAN-M2 3.7 step 3). The kernel
+// Artifact download + integrity (M2 §3.7 step 3). The kernel
 // artifact is streamed to a temp file in the destination directory while
 // its sha256 is computed in flight, then verified against the GPG-
 // verified index value; on mismatch the partial file is removed.

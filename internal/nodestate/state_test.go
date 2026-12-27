@@ -84,7 +84,7 @@ func checkRoundtripSerialization(t *testing.T, now time.Time) {
 }
 
 func TestParseCorruptAnnotationsNeverPanic(t *testing.T) {
-	// reboot-state corrupt => in-flight slot holder, parseError set (3.3.3).
+	// reboot-state corrupt => in-flight slot holder, parseError set (M1 §3.3.3).
 	ns := Parse(map[string]string{AnnState: "{not json"})
 	if ns.State == nil || !ns.State.Present || ns.State.ParseError == "" {
 		t.Fatalf("corrupt state: %+v", ns.State)

@@ -1,6 +1,6 @@
 package updatecore
 
-// PhysicalStore is the real BootStore (PLAN-M2 3.7): it discovers the
+// PhysicalStore is the real BootStore (M2 §3.7): it discovers the
 // boot device over the host /dev, mounts it at a private mountpoint with
 // syscall.Mount, and delegates the staging/scan to the pure
 // stagePartition/listPartitionVersions. The device discovery, mount and
@@ -41,7 +41,7 @@ type PhysicalStoreConfig struct {
 	HTTPClient *http.Client
 	// Log.
 	Log Logger
-	// LockPath is the shared exclusion lock file (PLAN-M6 §3.6,
+	// LockPath is the shared exclusion lock file (PLAN.md §3.13,
 	// default DefaultLockPath: host /run tmpfs, hostPath-mounted
 	// into the pod at the same path).
 	LockPath string
@@ -74,7 +74,7 @@ type PhysicalStore struct {
 	blkid     func(args ...string) (string, error)
 	lockPath  string
 
-	// Verified boot device cache (PLAN-M5 §3.6): topology does not
+	// Verified boot device cache (PLAN.md §3.12): topology does not
 	// change under a running pod, so the device is resolved once and
 	// re-resolved from scratch only on a mount failure.
 	mu         sync.Mutex
@@ -155,7 +155,7 @@ func (s *PhysicalStore) Versions(ctx context.Context) ([]string, error) {
 }
 
 // Kernels lists staged kernel basenames (with flavor part) for flavor
-// resolution (PLAN-M5 §3.1). Non-matching files are omitted.
+// resolution (PLAN.md §3.12). Non-matching files are omitted.
 func (s *PhysicalStore) Kernels(ctx context.Context) ([]string, error) {
 	mnt, cleanup, err := s.mountedBoot(ctx)
 	if err != nil {
@@ -185,7 +185,7 @@ func (s *PhysicalStore) Deployed(ctx context.Context) (string, error) {
 }
 
 // Stage stages one release onto this node's boot partition,
-// holding the shared exclusion lock (PLAN-M6 §3.6): contention skips
+// holding the shared exclusion lock (PLAN.md §3.13): contention skips
 // with ErrBootBusy (the caller's error path already rate-limits).
 func (s *PhysicalStore) Stage(ctx context.Context, req StageRequest) error {
 	unlock, err := s.LockExcl()
@@ -214,7 +214,7 @@ var ErrGoalAbsent = errors.New("goal kernel file absent from boot partition")
 // (PLAN.md §3.4 ordering invariant, §3.7). A matching DEFAULT is a
 // no-op (compare only, still a mount). O_SYNC writers make the
 // re-point durable before return. It reports whether it re-pointed.
-// Like Stage it holds the shared exclusion lock (PLAN-M6 §3.6).
+// Like Stage it holds the shared exclusion lock (PLAN.md §3.13).
 func (s *PhysicalStore) EnsureBootGoal(ctx context.Context, version, arch string) (bool, error) {
 	unlock, err := s.LockExcl()
 	if err != nil {
@@ -242,7 +242,7 @@ func (s *PhysicalStore) EnsureBootGoal(ctx context.Context, version, arch string
 	return true, nil
 }
 
-// Boot device discovery (PLAN-M5 §3.6, D2): enumerate-then-verify.
+// Boot device discovery (PLAN.md §3.12, §4.4 D2): enumerate-then-verify.
 //
 // A stray USB stick, a second disk's ESP, or a reused `boot` label
 // elsewhere can present the same filesystem labels as our partition,

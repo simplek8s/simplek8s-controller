@@ -1,4 +1,4 @@
-// Package updatecore is the k8s-agnostic update core (PLAN-M6 reuse
+// Package updatecore is the k8s-agnostic update core (PLAN.md §3.13 reuse
 // boundary): index fetch/verify, download, extract, staging, purge,
 // bootloader writers, boot-device discovery + mount, version/flavor
 // helpers and the local-node CLI surface (localcli.go).
