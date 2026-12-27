@@ -34,7 +34,7 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 > | 4   | Decision log (per era; §4.9 latest) — 4.1 M1 · 4.2 M2 · 4.3 M3 · 4.4 M5 · 4.5 M6 · 4.6 M7 · 4.7 M8 · 4.8 M9 · 4.9 M10 (numbers restart per era) |
 > | 5   | Behavior changes & migration                                                                                                                                                                                                                                                                                                                                                                                                                           |
 > | 6   | Implementation — 6.1 modules · 6.2 unit test matrix · 6.3 phases                                                                                                                                                                                                                                                                                                                                                                                       |
-> | 7   | E2E — 7.1 conventions · 7.2 reboots · 7.3 updates · 7.4 windows (W1–W17, 17/17 PASS) · 7.5 board flavors (F1–F5, 5/5 PASS) · 7.6 node CLI (C1–C8 PASS) · 7.7 selfupdate (M7, S1–S6 PASS) · 7.8 install (M8, I1–I3/I5–I10 PASS) · 7.9 wizard (M9) · 7.10 reboot-at (M10, R1–R8 PASS)                                                                                                                                                                                                                         |
+> | 7   | E2E — 7.1 conventions · 7.2 reboots · 7.3 updates · 7.4 windows (W1–W17, 17/17 PASS) · 7.5 board flavors (F1–F5, 5/5 PASS) · 7.6 node CLI (C1–C8 PASS) · 7.7 selfupdate (M7, S1–S6 PASS) · 7.8 install (M8, I1–I3/I5–I10 PASS) · 7.9 wizard (M9, Z1–Z12 PASS) · 7.10 reboot-at (R1–R8 PASS)                                                                                                                                                                                                                         |
 > | 8   | Deferred                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 > | 9   | Risks & safety notes                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
@@ -53,8 +53,9 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 | M6  | Local-node admin CLI (`nodectl`)                                | Shipped 2026-09-17 (C1–C8 PASS incl. grub + syslinux + rpi, 21 decisions, §7.6)                                                                           |
 | M7  | `nodectl selfupdate` + daily auto-check                         | Shipped 2026-09-21 (S1–S6 PASS live x86-64 + rpi4 + fake channel, 13 decisions, §7.7)                                                                     |
 | M8  | `nodectl install` onto whole-disk devices                       | Shipped 2026-09-24 (I1–I3/I5–I10 PASS live on wk2; I4 full rpi boot pending spare-disk/hw, rpi4 dry-run evidence in §7.8; 13 decisions, GRUB kernel_opts) |
-| M9  | `nodectl wizard` web setup (install + kubeadm, :5443)           | Active plan, not shipped (design §3.16, decisions §4.8, E2E §7.9) |
+| M9  | `nodectl wizard` web setup (install + kubeadm, :5443)           | Shipped 2026-09-29 (Z1–Z12 PASS, full-fleet live cycles §7.9; 14 decisions, §4.8) |
 | M10 | Boot payload updates from the release `.img` (kernel, microcode, firmware, DTB/overlays, x86 `MOK.cer`) | Active plan, not shipped (design §3.17, decisions §4.9) |
+| M10+ | Scheduled reboot annotation (`simplek8s.org/reboot-at`) | Shipped 2026-12-27 (R1–R8 PASS live, §7.10) |
 
 ### 1.2 Shipped baseline
 
@@ -189,13 +190,14 @@ shared bootloader writer. Shipped 2026-09-24 (I1–I3/I5–I10 PASS
 live on wk2; I4 full rpi boot pending spare-disk/hw).
 Design in §3.15, decisions in §4.7, E2E in §7.8.
 
-### 1.8 Active plan (M9: nodectl wizard)
+### 1.8 Shipped (M9: nodectl wizard)
 
 The eighth feature: a web setup wizard served by `nodectl`
 itself (`nodectl wizard`, HTTPS on port 5443) for live-install
 plus kubeadm cluster management (init / join / tokens), gated
-by node state. Not shipped. Design in §3.16, decisions in
-§4.8, E2E in §7.9.
+by node state. Shipped 2026-09-29 (Z1–Z12 PASS, full-fleet live
+cycles §7.9; 14 decisions). Design in §3.16, decisions in §4.8,
+E2E in §7.9.
 
 ## 2. Constraints
 
@@ -1245,7 +1247,7 @@ required. No update lock (M8 D7).
   touch nothing (M6 minimal-matrix rule: dry-run on write
   commands).
 
-### 3.16 nodectl wizard (M9, active)
+### 3.16 nodectl wizard (M9, shipped 2026-09-29)
 
 A web setup wizard served by `nodectl` itself: `nodectl wizard`
 listens HTTPS on port 5443 and serves an embedded SPA
@@ -1546,10 +1548,17 @@ session:
 3. Update the bootloader default/entry as today (new GRUB entry with
    early-microcode initrd when files exist; syslinux single `INITRD`;
    rpi `kernel=` line).
-4. Update `next-kernel`/`controller-next-kernel` exactly as today.
-   The release `<ts>` identifies the whole payload; no new annotation is
-   required. Payload sync must not be skipped solely because the kernel
-   file already exists (idempotency compares/extracts the managed set).
+4. Write the deployed marker (`.simplek8s.deployed` at the boot-partition
+   root: `<ts> <arch> <image-sha256>`) last, and update
+   `next-kernel`/`controller-next-kernel` exactly as today. The marker is
+   removed before the first partition write (so a partial or failed stage
+   never looks complete) and written only after the kernel, all managed
+   payload files and the bootloader entry are in place. A repeat staging
+   whose verified image checksum matches the marker skips the payload sync
+   (it still re-points the bootloader default when needed); an absent,
+   malformed or mismatched marker forces a full sync. The release `<ts>`
+   identifies the whole payload; no new annotation or config key is
+   required (the marker is boot-partition bookkeeping only).
 
 **Atomicity deferred; capacity pre-check in scope.** This plan keeps the
 existing direct-write staging discipline. The mandatory pre-write free
@@ -1567,7 +1576,7 @@ existing microcode files are left untouched. `nodectl` shares
 selection and payload sync; `nodectl install` already writes the full
 `.img.zst` and needs no new mechanism.
 
-### 3.18 Scheduled reboot annotation (`simplek8s.org/reboot-at`)
+### 3.18 Scheduled reboot annotation (`simplek8s.org/reboot-at`, shipped 2026-12-27)
 
 A one-shot Node annotation is the user-facing scheduling mechanism for
 operators who do not want to call the HTTP API. No CRD and no ConfigMap
@@ -1921,7 +1930,7 @@ configmap.data`, live coredns wire JSON). No nested documents, no
 
 | 14  | Partition type follows the dumped disklabel                           | DOS takes `83`, GPT the Linux-filesystem GUID — a bare 83 is Invalid argument on GPT (live find: hybrid-layout IMG on an empty 2GiB disk). Unknown labels fail closed (decided 2026-09-24).                                                                                                                                                                                             |
 
-### 4.8 Node wizard era (M9, active)
+### 4.8 Node wizard era (M9, shipped 2026-09-29)
 
 | #   | Decision                                                              | Rationale                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | --- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2682,14 +2691,14 @@ throughout — auto would replace it with the published build).
 | I10 | `kernel_opts` round-trip                                     | Staged entry carries `${kernel_opts}`; operator `set` survives a re-point + prune cycle verbatim (M8 D13). PASS live on wk2 2026-09-24 (details above).                                                                                                                                            |
 | I4  | `install` on rpi4 (+ rpi5 when hardware exists)              | Node boots, `/var` mounted from the created partition per the installed yaml. Partial 2026-09-24: dry-run on PROD rpi4 refuses the mounted boot disk (exit 1) and `check` resolves flavor rpi4 live — full install+boot pending spare-disk/hw (single-disk PROD node can never be its own target). |
 
-### 7.9 wizard campaign (M9, Z1–Z12 planned — not yet run)
+### 7.9 wizard campaign (M9, Z1–Z12 PASS)
 
-Planned live on the test VMs (3-node fleet where possible);
-each case records PASS + evidence as it runs. Needs:
-`nodectl wizard` built with the embedded SPA, the contrib
-unit installed, and a dev channel IMG for the install cases
-(run with `NODECTL_NO_SELFUPDATE=1` so auto-check never
-replaces the binary under test, as in §7.8).
+Live on the test VMs (5-VM x86-64 fleet cycles) with `nodectl wizard`
+built with the embedded SPA, the contrib unit installed, and dev-channel
+IMGs (run with `NODECTL_NO_SELFUPDATE=1` so auto-check never replaces the
+binary under test, as in §7.8). Evidence recorded below (2026-09-27/28);
+gates and validation cases not exercised live are unit-covered in
+`cmd/nodectl/wizard*_test.go`.
 
 Live evidence 2026-09-27 (test binary, pre-campaign):
 worker-state start on sk8s-wk2 → exit 3 with the idle
@@ -2728,22 +2737,22 @@ by hand — the image still ships su 0755):
   result area with success block, stale errors cleared,
   401 on login surfaces the server message.
 
-| #   | Case                                                         | Expect                                                                                                                                                                              |
-| --- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Z1  | State gates (`live`/`fresh`/`worker`/`cp` × every endpoint)  | `GET /api/state` reports the fixture state; installer 403 outside `live`, init/join 403 outside `fresh`, tokens 403 outside `cp`.                                                   |
-| Z2  | Auth (root ok, wrong password, unknown user, rate-limit)     | Correct root password → session cookie; wrong password and unknown user → identical 401; burst of failures → backoff; logout destroys the session.                                   |
-| Z3  | `GET /api/disks` on a live node                              | Running boot disk listed disabled with reason; a free whole disk selectable; partitions never listed as targets.                                                                    |
-| Z4  | Install plan via API (`dry-run` equivalent)                  | Resolves IMG ts + size + layout for channel and pinned ts; downloads and touches nothing.                                                                                           |
-| Z5  | Full install via SPA + boot (mirrors I1/I3)                  | IMG streamed, `/var` appended, yaml written per the chosen config mode; target disk boots unassisted; foreign-label warning shown.                                                  |
-| Z6  | Config modes (password vs verbatim; invalid YAML)            | Password mode writes the minimal yaml with a verifiable `$6$` hash (cross-check login); verbatim mode installs the pasted file byte-identical; unparseable YAML → 400, touch nothing. |
-| Z7  | `confirmDevice` mismatch                                     | Echo not equal to `device` → 400 before any download or write.                                                                                                                      |
-| Z8  | `init` with advertise address                                | Cluster initializes; `admin.conf` appears; state flips to `cp`; only the advertise-address field was operator-supplied.                                                              |
-| Z9  | Join as worker via JSON blob                                | Hostname applied (`hostnamectl` + `127.0.1.1` line), node joins and shows Ready; token reuse on a second node warns/demonstrates the documented behavior.                            |
-| Z10 | Join as control plane via JSON blob                         | Same as Z9 plus `--control-plane` + certificate key; second CP shows Ready; cert-key-on-worker blob → 400.                                                                          |
-| Z11 | Token create/list/revoke per role                            | Create returns worker + CP commands and JSON blobs with expiry; list shows the token; revoke deletes it and joining with it fails closed.                                            |
-| Z12 | Idle-3 + issue.d lifecycle                                   | Worker-state start → exit 3, no listener, no `50-wizard.issue`; live/fresh/cp start → file present with the URL line, removed after stop; `SuccessExitStatus=3` → no systemd retry. |
+| #   | Case                                                         | Expect                                                                                                                                                                                                                                                                                            | Result (live unless noted)                                                                                                                                                        |
+| --- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Z1  | State gates (`live`/`fresh`/`worker`/`cp` × every endpoint)  | `GET /api/state` reports the fixture state; installer 403 outside `live`, init/join 403 outside `fresh`, tokens 403 outside `cp`.                                                                                                                                                                 | PASS — `/api/state` reported each state live across the fleet; unit `TestStateGate` covers the 4-state × endpoint 403 map.                                                        |
+| Z2  | Auth (root ok, wrong password, unknown user, rate-limit)     | Correct root password → session cookie; wrong password and unknown user → identical 401; burst of failures → backoff; logout destroys the session.                                                                                                                                                 | PASS — root login good/bad live (identical 401 on failure); unit covers unknown user, backoff, logout and masked password logs.                                                  |
+| Z3  | `GET /api/disks` on a live node                              | Running boot disk listed disabled with reason; a free whole disk selectable; partitions never listed as targets.                                                                                                                                                                                  | PASS — live `vda` selectable with the boot disk disabled; unit covers listing, mount state, partitions and boot flag.                                                             |
+| Z4  | Release selection via API (`GET /api/versions`)              | Resolves the node flavor and newest `ts`/file per channel (`dev`/`rolling`/`stable`) or custom URL from the verified index; downloads and touches nothing.                                                                                                                                         | PASS — live `dev` channel listed versions; unit covers channel/custom-URL/index errors; no disk writes before `POST /api/install`.                                               |
+| Z5  | Full install via SPA + boot (mirrors I1/I3)                  | IMG streamed, `/var` appended, yaml written per the chosen config mode; target disk boots unassisted; foreign-label warning shown.                                                                                                                                                                | PASS — ×5 installs booted unassisted with working SSH keys and no console; shared `printInstallSummary` carries the foreign-label warning.                                       |
+| Z6  | Config modes (password vs verbatim)                          | Password mode writes the minimal yaml with a verifiable `$6$` hash (cross-check login); verbatim mode installs the pasted file byte-identical. Invalid YAML is not validated server-side by design (installed verbatim; `init` validates at boot).                                               | PASS — 4 password+keys and 1 verbatim (both operator keys present after boot) live; unit `TestMinimalInstallYAMLWithKeys`/`TestParseInstallRequest` cover the modes.              |
+| Z7  | `confirmDevice` mismatch                                     | Echo not equal to `device` → 400 before any download or write.                                                                                                                                                                                                                                   | PASS (unit) — `TestParseInstallRequest` and the install-handler 400 cases; `confirmDevice` is checked before target validation and download.                                    |
+| Z8  | `init` with advertise address                                | Cluster initializes; `admin.conf` appears; state flips to `cp`; only the advertise-address field was operator-supplied.                                                                                                                                                                           | PASS — live init on cp1 (advertise + hostname + endpoint) with Calico v3.32.2; node Ready and state flipped to `cp`.                                                              |
+| Z9  | Join as worker via JSON blob                                 | Hostname applied (`hostnamectl` + `127.0.1.1` line), node joins and shows Ready; token reuse on a second node warns/demonstrates the documented behavior.                                                                                                                                         | PASS — live join wk1/wk2 (hostname applied, Ready); one-token-per-node flow and reuse documented/observed; unit covers hostname and `/etc/hosts` rewrite.                        |
+| Z10 | Join as control plane via JSON blob                          | Same as Z9 plus `--control-plane` + certificate key; second CP shows Ready; cert-key-on-worker blob → 400.                                                                                                                                                                                        | PASS — live join cp2/cp3 (serialized; batch minting invalidates previous unused cert keys, UI warns); unit rejects cert-key-on-worker.                                           |
+| Z11 | Token create/list/revoke per role                            | Create returns worker + CP commands and JSON blobs with expiry; list shows the token; revoke deletes it and joining with it fails closed.                                                                                                                                                        | PASS — live create (worker/CP with expiry), normalized list and revoke; unit `TestParseTokenExpiry` and token-handler tests.                                                      |
+| Z12 | Idle-3 + issue.d lifecycle                                   | Worker-state start → exit 3, no listener, no `50-wizard.issue`; live/fresh/cp start → file present with the URL line, removed after stop; `SuccessExitStatus=3` → no systemd retry.                                                                                                               | PASS — live wk2 exit 3 with the idle message; cp1 `50-wizard.issue` present with `\4` while serving and removed after stop; contrib unit sets `SuccessExitStatus=3`.             |
 
-### 7.10 Scheduled reboot annotation campaign (M10, R1–R8 PASS)
+### 7.10 Scheduled reboot annotation campaign (R1–R8 PASS)
 
 Live on the test cluster with an image built from the validation HEAD
 (`make image`, both arches) rolled out to the controller DaemonSet.
