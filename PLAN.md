@@ -34,7 +34,7 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 > | 4   | Decision log (per era; §4.9 latest) — 4.1 M1 · 4.2 M2 · 4.3 M3 · 4.4 M5 · 4.5 M6 · 4.6 M7 · 4.7 M8 · 4.8 M9 · 4.9 M10 (numbers restart per era) |
 > | 5   | Behavior changes & migration                                                                                                                                                                                                                                                                                                                                                                                                                           |
 > | 6   | Implementation — 6.1 modules · 6.2 unit test matrix · 6.3 phases                                                                                                                                                                                                                                                                                                                                                                                       |
-> | 7   | E2E — 7.1 conventions · 7.2 reboots · 7.3 updates · 7.4 windows (W1–W17, 17/17 PASS) · 7.5 board flavors (F1–F5, 5/5 PASS) · 7.6 node CLI (C1–C8 PASS) · 7.7 selfupdate (M7, S1–S6 PASS) · 7.8 install (M8, I1–I3/I5–I10 PASS) · 7.9 wizard (M9, Z1–Z12 PASS) · 7.10 reboot-at (R1–R8 PASS)                                                                                                                                                                                                                         |
+> | 7   | E2E — 7.1 conventions · 7.2 reboots · 7.3 updates · 7.4 windows (W1–W17, 17/17 PASS) · 7.5 board flavors (F1–F5, 5/5 PASS) · 7.6 node CLI (C1–C8 PASS) · 7.7 selfupdate (M7, S1–S6 PASS) · 7.8 install (M8, I1–I3/I5–I10 PASS) · 7.9 wizard (M9, Z1–Z12 PASS) · 7.10 reboot-at (R1–R8 PASS) · 7.11 boot payload (M10, P1–P9 PASS)                                                                                                                                                                                                                         |
 > | 8   | Deferred                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 > | 9   | Risks & safety notes                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
@@ -54,7 +54,7 @@ reference like "M2 §3.5" points at the historical plan in git, e.g.
 | M7  | `nodectl selfupdate` + daily auto-check                         | Shipped 2026-09-21 (S1–S6 PASS live x86-64 + rpi4 + fake channel, 13 decisions, §7.7)                                                                     |
 | M8  | `nodectl install` onto whole-disk devices                       | Shipped 2026-09-24 (I1–I3/I5–I10 PASS live on wk2; I4 full rpi boot pending spare-disk/hw, rpi4 dry-run evidence in §7.8; 13 decisions, GRUB kernel_opts) |
 | M9  | `nodectl wizard` web setup (install + kubeadm, :5443)           | Shipped 2026-09-29 (Z1–Z12 PASS, full-fleet live cycles §7.9; 14 decisions, §4.8) |
-| M10 | Boot payload updates from the release `.img` (kernel, microcode, firmware, DTB/overlays, x86 `MOK.cer`) | Active plan, not shipped (design §3.17, decisions §4.9) |
+| M10 | Boot payload updates from the release `.img` (kernel, microcode, firmware, DTB/overlays, x86 `MOK.cer`) | Shipped 2026-12-28 (P1–P9 PASS live, x86 UEFI/BIOS + rpi4/rpi5 + legacy syslinux; 11 decisions, §7.11) |
 | M10+ | Scheduled reboot annotation (`simplek8s.org/reboot-at`) | Shipped 2026-12-27 (R1–R8 PASS live, §7.10) |
 
 ### 1.2 Shipped baseline
@@ -1442,7 +1442,7 @@ hostname validation; disk-listing helpers (boot flagged,
 partition rejected); idle-3 path (worker fixture → exit 3,
 no listen, no issue file).
 
-### 3.17 Boot payload updates from the release `.img` (M10, active)
+### 3.17 Boot payload updates from the release `.img` (M10, shipped 2026-12-28)
 
 The shipped update path stages only the kernel `.efi` artifact
 (`simplek8s.<ts>.<flavor>.efi.zst`) on the boot partition. That leaves
@@ -1575,6 +1575,8 @@ existing microcode files are left untouched. `nodectl` shares
 `updatecore`, so `nodectl check`/`update` adopt the same image-based
 selection and payload sync; `nodectl install` already writes the full
 `.img.zst` and needs no new mechanism.
+
+Live E2E campaign: §7.11.
 
 ### 3.18 Scheduled reboot annotation (`simplek8s.org/reboot-at`, shipped 2026-12-27)
 
@@ -1949,7 +1951,7 @@ configmap.data`, live coredns wire JSON). No nested documents, no
 | 13  | Status + Add-ons deferred                                            | The web documents Status (node resources) and Add-ons (Calico/CSI/MetalLB/Nginx); M9 ships installer + kubeadm only, sections reserved.                                                                                                                                                                                                                                                                                          |
 | 14  | Secrets discipline: TLS-only, masked logs, cookie flags               | Tokens/keys/hashes never in logs (masked) or URLs; session cookie `Secure; HttpOnly; SameSite=Strict` with idle expiry; only `/api/state` + `/api/login` unauthenticated.                                                                                                                                                                                                                                                        |
 
-### 4.9 Boot payload updates era (M10, active)
+### 4.9 Boot payload updates era (M10, shipped 2026-12-28)
 
 | #   | Decision                                                                                   | Rationale                                                                                                                                                                                                                                                                                                                                                       |
 | --- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2222,7 +2224,9 @@ Phases 1–5 complete 2026-09-11 (W1–W17 17/17 PASS, §7.4); phase 6
 | 5     | Docs: finalize §7.4 results, redraw §7.3, `TODO.md` (items 1/6/8/9/11 out, 13 reduced), README, `deploy/configmap.yaml` example; the M3 era marked shipped.                                                      |
 | 6     | Multi-platform image build: `make image` via buildx for `linux/amd64,linux/aarch64` + host-arch load, binfmt prerequisite documented (§3.11). No Go code; parallel with phases 1–5 (can run first).              |
 
-### 6.4 Boot payload updates (M10, active)
+### 6.4 Boot payload updates (M10, shipped 2026-12-28)
+
+All four phases complete 2026-12-28 (§7.11).
 
 1. **Image extraction core**: add latest `go-diskfs`, implement read-only
    `.img.zst` scratch extraction with MBR/GPT + FAT32 support; fixtures
@@ -2774,6 +2778,39 @@ Cleanup restored `reboots.windows: []`, removed any pending `reboot-at`
 and the workers' lifecycle annotations; the ConfigMap was otherwise
 unchanged. Not driven live (unit-covered): NotReady, missing controller
 pod, precondition race, and new-node inheritance.
+
+### 7.11 Boot payload campaign (M10, P1–P9 PASS)
+
+Live 2026-12-27/28 on x86 scratch VMs (KVM/QEMU: OVMF UEFI and SeaBIOS
+BIOS) and on the drained PROD rpi5/rpi4 nodes. Release placeholders:
+A = prior dev image without microcode; B = newer dev image carrying
+`intel-ucode.img`/`amd-ucode.img`/`MOK.cer` on x86 and the rpi
+firmware/DTB/overlays; S = stable image without microcode; L = last
+pre-GRUB syslinux release. Staging used `nodectl` from validation HEAD
+with `NODECTL_NO_SELFUPDATE=1`.
+
+| #   | Result (live)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P1  | **PASS** — `--dry-run` A→B (x86 UEFI): plan reports 3 managed payload files (both microcode images + `MOK.cer`) plus the kernel; boot partition, MBR and marker unchanged.                                                                                                                                                                                                                                                                                                                                                                                        |
+| P2  | **PASS** — full stage + reboot A→B (OVMF UEFI): kernel, `intel-ucode.img`, `amd-ucode.img` and `MOK.cer` hashes match B; shim/GRUB/mmx binaries, static redirect configs and MBR/post-MBR sectors unchanged; `grub.cfg` preserves operator `kernel_opts` edit and extra entry; B entry carries `initrd /intel-ucode.img /amd-ucode.img`; marker `<B> x86-64 <img-sha>`; reboot lands on B with initrd consumed (RAMDISK).                                                                                   |
+| P3  | **PASS** — marker idempotence: matching marker skips payload sync (a tampered `MOK.cer` stays); absent/malformed marker or missing kernel forces a full sync restoring file hashes, kernel and marker.                                                                                                                                                                                                                                                                                                                                                           |
+| P4  | **PASS** — full stage + reboot A→B (SeaBIOS BIOS): same managed hashes; loaders and MBR/gap unchanged; B entry has initrd; boots B with initrd.                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| P5  | **PASS** — capacity handling (x86 UEFI): purge-to-fit deletes only the unprotected oldest kernel, keeps the running kernel and an operator file, then installs B; when purging cannot free enough, exits 1 before any partition write (partition/MBR hashes unchanged, no marker/kernel/microcode).                                                                                                                                                                                                                                                              |
+| P6  | **PASS** — stable without microcode: A→S adds no microcode files and no initrd line and boots; B→S with a fresh S entry leaves existing microcode files untouched, references them in the entry, and boots with initrd.                                                                                                                                                                                                                                                                                                                                            |
+| P7  | **PASS** — legacy syslinux L→B (BIOS): new `LABEL`/`KERNEL` plus one comma-separated `INITRD /intel-ucode.img,/amd-ucode.img`; syslinux loaders (`ldlinux.e64` etc.), PreLoader files and MBR/GPT gap unchanged; `MOK.cer` synced; boots B with initrd.                                                                                                                                                                                                                                      |
+| P8  | **PASS** — live update on drained PROD rpi5-node: with an operator overlay + config line added and managed files tampered/removed, update B restores kernel, `bootcode.bin`, DTB and all overlays to image hashes (removed overlay re-added), preserves operator overlay and config line, leaves `cmdline.txt`/`simplek8s.yaml` byte-identical, `purged: []`, marker `<B> rpi5 <img-sha>`; reboot into B healthy (services active; node stays SchedulingDisabled; annotations unchanged); original `/boot` restored byte-identical and original kernel booted afterwards. |
+| P9  | **PASS** — live update on drained PROD rpi4-node: same with `bootcode.bin`/`start4.elf`/`fixup4.dat`/DTB/overlays; tampered/removed files restored to image hashes, operator knob preserved, `cmdline.txt`/`simplek8s.yaml` identical, marker `<B> rpi4 <img-sha>`, `purged: []`, reboot B healthy; original `/boot` restored byte-identical and original kernel booted, annotations untouched.                                                                                                           |
+
+Both rpi nodes ended in their pre-test state (original `/boot` manifest
+byte-identical, original kernel running, annotations unchanged, drained
+state untouched). Not driven live: real MOK rotation/enrollment (M10 D5;
+sync of `MOK.cer` and boot with the existing approved chain were
+verified) and controller-side staging with an M10 controller image (the
+rpi nodes were pre-staged by the deployed pre-M10 controller; controller
+and `nodectl` share `updatecore`, unit-covered). Observation: an existing
+GRUB entry for a version staged before microcode files existed is not
+retrofitted with an initrd line when that same version is re-staged;
+new entries carry it.
 
 ## 8. Deferred
 
