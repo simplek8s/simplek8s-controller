@@ -2821,12 +2821,6 @@ new entries carry it.
   of the boot-partition mount/write path.
 - TODO item 12 (BUG 12) is closed by this plan: the plan layer it lived
   in is removed; W5 is its end-to-end regression.
-- **TODO 13 remainder — public `v*` image publishing + CI**: a registry
-  (the `ghcr.io/simplek8s/simplek8s-controller` name is reserved by M1
-  and the `Makefile`, but no repo exists yet), the tag scheme (timestamp / incremental / semver —
-  undecided), the build-check workflow, and the release push. Explicitly
-  out of M3 (maintainer decision, 2026-09-09); §3.11 carries the notes
-  for when it is built (LFS checkout, binfmt, provenance).
 - **arm64**: rpi4/rpi5 proven live (F1–F4, §7.5); generic `arm64`
   unsupported — no hardware, no image, no live proof needed (M5 D5);
   `arm64` strings remain as legacy compat only. The full `go test
