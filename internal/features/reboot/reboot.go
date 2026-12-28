@@ -58,11 +58,11 @@ type Feature struct {
 	log      *slog.Logger
 
 	mu            sync.Mutex
-	notReadyAfter map[string]time.Time       // node -> NotReady observed after issuedAt
-	denied        map[string]*denyState      // "ns/name" -> PDB-denial backoff
-	notified      map[string]bool            // rate-limited event flags
-	scheduleEvent map[string]string          // node -> last reboot-at event signature
-	prevInflight  map[string]nodestate.State // in-flight nodes last cycle (disappearance detection)
+	notReadyAfter map[string]time.Time        // node -> NotReady observed after issuedAt
+	denied        map[string]*denyState       // "ns/name" -> PDB-denial backoff
+	notified      map[string]bool             // rate-limited event flags
+	scheduleEvent map[scheduleEventKey]string // node+annotation -> last event signature
+	prevInflight  map[string]nodestate.State  // in-flight nodes last cycle (disappearance detection)
 }
 
 type denyState struct {
@@ -109,7 +109,7 @@ func New(e *engine.Engine, cfg Config) *Feature {
 		notReadyAfter: map[string]time.Time{},
 		denied:        map[string]*denyState{},
 		notified:      map[string]bool{},
-		scheduleEvent: map[string]string{},
+		scheduleEvent: map[scheduleEventKey]string{},
 		prevInflight:  map[string]nodestate.State{},
 	}
 	e.Register(f)

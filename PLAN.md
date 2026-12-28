@@ -1587,37 +1587,50 @@ fleet fan-out, and the Node object is already the controller's source of
 truth (the same annotation-trigger-and-clear pattern used by Metal3
 BareMetalHost `reboot.metal3.io`).
 
-- **Contract**: `simplek8s.org/reboot-at` on a Node holds either the
-  literal `now` or an RFC3339 timestamp with a zero UTC offset. It is
-  separate from the four lifecycle annotations (M1 §3.3) and has no JSON
-  payload; there is one pending schedule per Node. `now` is admitted on
+- **Contract**: `simplek8s.org/reboot-at` (non-forced) and
+  `simplek8s.org/reboot-at-force` (forced) each hold either the literal
+  `now` or an RFC3339 timestamp with a zero UTC offset. They are separate
+  from the four lifecycle annotations (M1 §3.3), have no JSON payload,
+  and there is one pending schedule per annotation. `now` is admitted on
   the next leader cycle, and a timestamp is due when `now >= at` (past
-  timestamps are due). A Node joining after the annotation was applied
-  does not inherit the schedule.
+  timestamps are due). Both annotations may coexist; a Node joining after
+  either was applied does not inherit the schedule.
 - **Processing** (leader orchestrator, after phase 1 and before the
   queue admission of phase 2): each cycle, every Node carrying a due
   annotation is passed to the shared admission checks (`internal/admission`,
-  the same checks as `POST /api/v1/reboots`: windows-configured, node
-  exists/Ready, controller pod Running on the node, state re-requestable).
+  the same checks as `POST /api/v1/reboots`: node exists/Ready, controller
+  pod Running on the node, state re-requestable; `reboot-at` also requires
+  windows-configured). `reboot-at` is admitted with `by: "reboot-at"`,
+  `force: false`; `reboot-at-force` takes the forced path (`by:
+  "reboot-at-force"`, `force: true`), skipping `reboots.windows` and PDBs
+  but keeping the per-node checks, queue/CP gate and
+  `reboots.max-concurrent` (same semantics as a forced HTTP API request).
   On success the admission patch writes `requested` + `reboot-request`
-  (`by: "reboot-at"`, `force: false`) and removes `reboot-at` in the
-  same conditional resourceVersion patch (precondition: the fresh
-  annotation is still the same due value). The annotation cannot force:
-  `force` remains an HTTP API escape hatch.
+  and removes **both** schedule annotations in the same conditional
+  resourceVersion patch (precondition: the fresh annotation being
+  admitted is still the same due value). Whichever annotation is admitted
+  first wins; a future `reboot-at-force` does not block an earlier due
+  `reboot-at`, and if both are due in the same cycle `reboot-at-force`
+  wins.
 - **Not admittable yet**: the annotation stays in place and a
   rate-limited `RebootAtHeld` Event (Normal) carries the rejection
   reason; it is retried every cycle (e.g. NotReady, controller pod
-  missing, an in-flight reboot state, or empty `reboots.windows`). An
-  invalid value emits a rate-limited `RebootAtInvalid` Warning Event and
-  is ignored until fixed or removed. Deleting the annotation before
-  admission cancels the request. Downstream queue semantics are
-  unchanged: `at` is no-earlier-than, and `reboots.windows`, PDBs,
-  `reboots.max-concurrent` and the CP hard limit still gate the
-  transition to `draining`.
+  missing, an in-flight reboot state, or empty `reboots.windows` for
+  `reboot-at`). An invalid value emits a rate-limited `RebootAtInvalid`
+  Warning Event and is ignored until fixed or removed; the controller log
+  emits one line per distinct invalid/held signature transition (matching
+  the Event). Deleting the annotation before admission cancels the
+  request. Downstream queue semantics are unchanged: `at` is
+  no-earlier-than, and `reboots.windows` (non-forced only), PDBs
+  (non-forced only), `reboots.max-concurrent` and the CP hard limit still
+  gate the transition to `draining`.
+- **Force safety**: `reboot-at-force` bypasses windows and PDBs like the
+  HTTP API's `force: true`; anyone with Node annotate RBAC can use it, so
+  it is a privileged action (documented in `docs/controller.md`).
 - **Events**: `RebootAtHeld` and `RebootAtInvalid` join the reboot
   event set; accepted schedules then follow the normal `RebootDraining`
-  lifecycle. The annotation is not persisted in cluster state: once
-  admitted, it is gone and only the four lifecycle annotations remain.
+  lifecycle. Both schedule annotations are removed atomically on
+  admission; only the four lifecycle annotations remain.
 
 Live E2E campaign: §7.10.
 

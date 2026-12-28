@@ -56,7 +56,7 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata
 # reboot state and pending one-shot schedules (all nodes)
 kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-state}{"\n"}{end}'
 kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-request}{"\n"}{end}'
-kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-at}{"\n"}{end}'
+kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-at}{"\t"}{.metadata.annotations.simplek8s\.org/reboot-at-force}{"\n"}{end}'
 
 # controller events, all in the "default" namespace (Node is a
 # cluster-scoped subject): reboots (RebootDraining, RebootIssued,
@@ -109,9 +109,9 @@ rejoining with a fresh kubelet never loses state:
 controller touched it; the controller only uncordons nodes it cordoned.
 
 Separate from this lifecycle state, the one-shot
-`simplek8s.org/reboot-at` annotation schedules a reboot (see
-*With kubectl (`reboot-at`)* below); the controller consumes and
-removes it on admission.
+`simplek8s.org/reboot-at` and `simplek8s.org/reboot-at-force` annotations
+schedule a reboot (see *With kubectl (`reboot-at`)* below); the controller
+consumes and removes them on admission.
 
 ### Lifecycle
 
@@ -217,7 +217,7 @@ typo never crashes the controller.
 | `updates.url` | `https://dl.simplek8s.org/simplek8s/stable` | release repo (root of `SHA256SUMS` + `SHA256SUMS.gpg`). Overridable per node with the `simplek8s.org/update-url` annotation |
 | `updates.preserve` | `3` | how many released versions are immune to purge on the boot partition after a successful update (the running version is never purged; purge only runs under space pressure) |
 | `updates.max-percent-usage` | `75` | after an update, purge oldest versions until the boot partition usage is at or below this percentage |
-| `reboots.windows` | `[]` | cron-style maintenance windows gating **every** non-forced reboot (HTTP API, `reboot-at` annotation, update-driven). Empty = OFF (non-forced admission is rejected with 422 / `RebootAtHeld`). Example: `'["@daily"]'` |
+| `reboots.windows` | `[]` | cron-style maintenance windows gating **every** non-forced reboot (HTTP API, `reboot-at` annotation, update-driven); `reboot-at-force` is exempt. Empty = OFF (non-forced admission is rejected with 422 / `RebootAtHeld`). Example: `'["@daily"]'` |
 | `reboots.window-grace` | `5m` | how long a reboot window stays open after each schedule occurrence |
 | `updates.windows` | `'["@every 12h"]'` | windows gating the update *work* (checks, downloads, staging). Explicit `[]` turns updates fully off; absent means the 12h default. One check per window occurrence |
 | `updates.window-grace` | `5m` | how long an update window stays open after each schedule occurrence |
@@ -258,8 +258,9 @@ Windows are cron-style schedule lists (Vixie syntax, see PLAN.md §3.3)
 plus a grace period, evaluated against the UTC clock; only the *start*
 of work is gated, in-flight work always runs to completion. Defaults:
 `reboots.windows` empty (reboots opt-in — non-forced admission via
-`POST` or `reboot-at` without a window is rejected/held),
-`updates.windows` one check per 12h. An explicit
+`reboots.windows` empty (reboots opt-in — non-forced admission via
+`POST` or `reboot-at` without a window is rejected/held; `reboot-at-force`
+is exempt), `updates.windows` one check per 12h. An explicit
 `updates.windows: '[]'` turns the update work fully off; `force`
 bypasses the reboot window like it bypasses PDB.
 
@@ -474,17 +475,30 @@ Set the `simplek8s.org/reboot-at` annotation on the Nodes you want to
 reboot. The value is an RFC3339 timestamp in UTC, or the literal `now`
 for immediate admission. The leader checks due annotations every cycle
 and, once due, runs the same admission checks as `POST /api/v1/reboots`
-(then removes `reboot-at` in the same conditional patch that writes the
-four lifecycle annotations). `at` is a **no-earlier-than** time, not an
-exact time: non-forced reboots still obey `reboots.windows`, PDBs and the
-queue limits (`reboots.max-concurrent`, one control plane at a time); the
-annotation has no `force` field (`force` remains an HTTP API escape
-hatch). If admission is not possible yet, the annotation stays and a
-rate-limited `RebootAtHeld` Event explains why; an invalid value emits a
-`RebootAtInvalid` warning and is ignored until fixed or removed. Delete
-the annotation before admission to cancel. A Node joining after the
-annotation was applied does not inherit the schedule.
+(then removes both schedule annotations in the same conditional patch
+that writes the four lifecycle annotations). `at` is a **no-earlier-than**
+time, not an exact time: non-forced reboots still obey `reboots.windows`,
+PDBs and the queue limits (`reboots.max-concurrent`, one control plane at
+a time).
 
+`simplek8s.org/reboot-at-force` has the same value grammar and schedule
+mechanics but takes the forced admission path (`force: true`, `by:
+"reboot-at-force"`): it skips `reboots.windows` and PDBs, while node
+existence/Ready, the controller pod on the node, re-requestable state,
+the queue/CP gate and `reboots.max-concurrent` still apply.
+
+Both annotations may coexist: whichever is admitted first triggers the
+reboot and the same patch removes **both**. A future `reboot-at-force`
+does not block an earlier due `reboot-at` admitted in an open window; if
+both are due in the same cycle, `reboot-at-force` wins. Anyone able to
+annotate Nodes can force a reboot bypassing windows and PDBs — treat
+`reboot-at-force` as a privileged action. If admission is not possible
+yet, the annotation stays and a rate-limited `RebootAtHeld` Event
+explains why; an invalid value emits a `RebootAtInvalid` warning and is
+ignored until fixed or removed (one controller log line per distinct
+signature transition, like the Event). Delete the annotation before
+admission to cancel. A Node joining after either annotation was applied
+does not inherit the schedule.
 ```sh
 # All nodes, immediately (admitted on the next leader cycle)
 kubectl annotate nodes --all --overwrite simplek8s.org/reboot-at=now
@@ -514,8 +528,11 @@ kubectl get nodes -o json | jq -r '
   | xargs -r -I{} kubectl annotate node {} --overwrite \
       simplek8s.org/reboot-at=now
 
-# Cancel a pending schedule before it has been admitted
-kubectl annotate nodes --all simplek8s.org/reboot-at-
+# Force immediately, bypassing windows and PDBs (privileged)
+kubectl annotate nodes --all --overwrite simplek8s.org/reboot-at-force=now
+
+# Cancel pending schedules before admission
+kubectl annotate nodes --all simplek8s.org/reboot-at- simplek8s.org/reboot-at-force-
 ```
 
 ## Failure handling, pause/resume, hand repair

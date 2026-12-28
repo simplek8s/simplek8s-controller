@@ -7,10 +7,15 @@ import (
 
 // AnnSchedule is the one-shot per-node reboot schedule annotation. Its
 // value is either the literal "now" or an RFC3339 timestamp with a zero
-// UTC offset. It is kept separate from the four lifecycle annotations.
-const AnnSchedule = "simplek8s.org/reboot-at"
+// UTC offset. AnnScheduleForce shares the same grammar but is admitted
+// with force semantics (skips reboots.windows and PDB). Both are kept
+// separate from the four lifecycle annotations.
+const (
+	AnnSchedule      = "simplek8s.org/reboot-at"
+	AnnScheduleForce = "simplek8s.org/reboot-at-force"
+)
 
-// Schedule is a parsed reboot-at value.
+// Schedule is a parsed reboot schedule value (either annotation).
 type Schedule struct {
 	Raw string
 	At  time.Time // zero when Now is true

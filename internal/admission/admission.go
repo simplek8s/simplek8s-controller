@@ -101,7 +101,7 @@ func (a *Admitter) precheck(ctx context.Context, name string, force bool) (int, 
 	// with empty windows gets the 422, not a 404). Forced requests
 	// bypass windows like they bypass PDB.
 	if !force && len(a.cfg.Features().RebootWindows) == 0 {
-		a.cfg.Log.Info("reboot admission rejected: no windows", "node", name)
+		a.cfg.Log.Debug("reboot admission rejected: no windows", "node", name)
 		return http.StatusUnprocessableEntity, "NoWindowsConfigured: no reboot windows configured (reboots.windows is empty)"
 	}
 	node, err := a.cfg.Kube.GetNode(ctx, name)
