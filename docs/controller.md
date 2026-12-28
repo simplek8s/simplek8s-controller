@@ -511,7 +511,7 @@ kubectl get nodes -o json | jq -r '
              | capture("simplek8s-(?<v>[0-9]+)").v)
            != .metadata.annotations["simplek8s.org/next-kernel"])
   | .metadata.name' \
-  | xargs -r kubectl annotate node --overwrite \
+  | xargs -r -I{} kubectl annotate node {} --overwrite \
       simplek8s.org/reboot-at=now
 
 # Cancel a pending schedule before it has been admitted
